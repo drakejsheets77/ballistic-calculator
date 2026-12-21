@@ -348,7 +348,7 @@ const SEL = ['model','tdir','turret','ptype','tdirM','dialm'];
 const CHK = ['spinOn','corOn'];
 const SNAP = {range:5, cs:25, ce:50, trR:5};
 const TUR = {mil1:['mil',.1,1], mil05:['mil',.05,2], moa25:['MOA',.25,2], moa125:['MOA',.125,3], moa5:['MOA',.5,1]};
-const DEF = Object.assign({units:'imp', range:600, wind:10, clock:3, angle:0, tspd:0, tdirM:'R', dialm:'e', prof:'p65cm',
+const DEF = Object.assign({units:'imp', range:600, wind:10, clock:3, angle:0, tspd:0, tdirM:'R', dialm:'e', prof:'sav110',
   temp:72, press:30.02, ptype:'sl', alt:1200, hum:40, spinOn:true, corOn:false, lat:40, az:0, cs:100, ce:1000, cst:100, trR:'', trE:''}, PRESETS[0]);
 delete DEF.id; delete DEF.yours; delete DEF.note;
 const COMMON = 'Common loads use typical published figures. Chronograph your own velocity.';
@@ -783,6 +783,7 @@ async function initAccount() {
   const [db, user] = await Promise.all([use('db'), use('user')]);
   const id = user ? await Promise.resolve(user.id()).catch(() => null) : null;
   if (!db || !id) return;
+  watchRemote(db, id);
   let col;
   try { col = db.collection('data/users/' + id); } catch { return; }
   store.col = col;
@@ -795,14 +796,50 @@ async function initAccount() {
 }
 
 /* ---------- state ---------- */
-let saveT = 0;
+let saveT = 0, touched = false;
 const flush = () => { clearTimeout(saveT); try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch {} };
 function persist() {
+  touched = true; S.t = Date.now();
   clearTimeout(saveT);
   saveT = setTimeout(flush, 150);
+  clearTimeout(remote.timer);
+  remote.timer = setTimeout(pushRemote, 1200);
 }
-addEventListener('pagehide', flush);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+/* the current setup also lives in the account, so any device or app reopens where you left off */
+const remote = {ref:null, ready:false, last:'', busy:false, again:false, timer:0};
+async function pushRemote() {
+  clearTimeout(remote.timer);
+  if (!remote.ref || !remote.ready) return;
+  const body = JSON.stringify(S);
+  if (body === remote.last) return;
+  if (remote.busy) { remote.again = true; return; }
+  remote.busy = true;
+  try { await remote.ref.set({state: JSON.parse(body)}); remote.last = body; } catch {}
+  remote.busy = false;
+  if (remote.again) { remote.again = false; pushRemote(); }
+}
+function applyState(r) {
+  S = Object.assign({}, DEF, r);
+  showAll(); renderProfiles();
+  $('profMsg').textContent = noteFor(S.prof);
+  compute(); flush();
+}
+function watchRemote(db, id) {
+  try { remote.ref = db.doc('data/users/' + id + '/app/state/current'); } catch { return; }
+  let done = false, un = null;
+  un = remote.ref.onSnapshot(snap => {
+    if (done) return;
+    const r = snap.exists ? snap.data()?.state : null;
+    if (r && !touched && (r.t || 0) > (S.t || 0)) applyState(r);
+    if (snap.metadata.fromCache) return;
+    done = true; setTimeout(() => un && un());
+    remote.ready = true;
+    remote.last = r ? JSON.stringify(r) : '';
+    if (S.t && (!r || S.t > (r.t || 0))) pushRemote();
+  }, () => { done = true; remote.ref = null; });
+}
+addEventListener('pagehide', () => { flush(); pushRemote(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flush(); pushRemote(); } });
 let raf = 0;
 function changed() {
   persist();
@@ -873,11 +910,6 @@ function start(d) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch {}
   S = Object.assign({}, DEF, saved, d && d.S ? d.S : {});
-  if (!S.sav110) { // open once on the Savage profile; later choices stick
-    const r = PRESETS[0];
-    for (const k of PF) S[k] = r[k];
-    S.prof = r.id; S.dirty = false; S.sav110 = true;
-  }
   buildClock();
   bind();
   showAll();
