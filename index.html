@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ballistic calculator</title>
+<meta name="claude:search" content="A rifle ballistic calculator built for a phone. Pick or enter a rifle and load, set the air, then range, wind, shot angle and target speed to get elevation and windage corrections in mils or MOA with turret clicks, a reticle hold picture, a trajectory chart and a range card you can copy. Also called a dope calculator, ballistic solver or long-range shooting app; it looks like a scope view on a flat dark earth tan field.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#17150f;--mut:#5c5444;--fde:#ccb58a;--fdeln:#a8905f;--fld:#fffcf4;--line:#e2dacb;--red:#c20e2b;--hi:#f4ecdc;--glass:#eef1ea;--glass2:#c9cfc2;--plate:#8a8d87;--rk:#101010}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#12100c;--ink:#efe7d4;--mut:#ab9e82;--fde:#29231a;--fdeln:#5a4c35;--fld:#1b1812;--line:#2f291f;--red:#ff4d3d;--hi:#221d15;--glass:#c4c9be;--glass2:#8e9588;--plate:#5f625c;--rk:#0b0b0b}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#12100c;--ink:#efe7d4;--mut:#ab9e82;--fde:#29231a;--fdeln:#5a4c35;--fld:#1b1812;--line:#2f291f;--red:#ff4d3d;--hi:#221d15;--glass:#c4c9be;--glass2:#8e9588;--plate:#5f625c;--rk:#0b0b0b}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,.big,.mini b,.clock button{font-family:"Barlow Condensed",Barlow,system-ui,sans-serif}
+h1{font-size:clamp(32px,7vw,46px);line-height:1.05;margin:0;font-weight:700}
+h2{font-size:28px;line-height:1.1;margin:0 0 6px;font-weight:700}
+p{margin:0}
+a{color:inherit}
+.band{padding-block:clamp(20px,4vw,44px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1240px;margin-inline:auto}
+.hero,.setup{background:var(--fde)}
+input,select,button{font:inherit;font-size:16px;color:var(--ink)}
+input[type=number],input[type=text],select{background:var(--fld);border:1.5px solid var(--fdeln);border-radius:8px;height:44px;padding:0 10px;width:100%}
+select{padding-right:6px}
+button{min-height:44px;min-width:44px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;cursor:pointer;font-weight:600;padding:0 14px}
+button.pri{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+input[type=range]{width:100%;height:44px;accent-color:var(--red);margin:0;background:transparent}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--red);margin:0}
+label,.lab{display:block;font-size:14px;font-weight:600;margin-bottom:4px}
+.hint{font-size:13px;color:var(--mut)}
+.in{position:relative}
+.in input{padding-right:4.6em}
+.in>span{position:absolute;right:10px;top:50%;transform:translateY(-50%);color:var(--mut);font-size:14px;pointer-events:none;white-space:nowrap}
+.step{display:flex;gap:6px;align-items:center}
+.step .in{flex:1}
+.step button{padding:0;width:44px;font-size:22px;line-height:1}
+
+/* hero */
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:6px}
+.top h1{flex:1 1 auto}
+.seg{display:inline-flex;border:1.5px solid var(--ink);border-radius:9px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-width:0;padding:0 12px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.load{font-size:15px;color:var(--mut);margin-bottom:14px}
+.load a{font-weight:600;color:var(--ink)}
+.hgrid{display:grid;gap:18px;grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "rng" "main" "stats" "wind"}
+.top{grid-area:top}.rng{grid-area:rng}.main{grid-area:main}.stats{grid-area:stats}.wind{grid-area:wind}
+@media(min-width:980px){.hgrid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);column-gap:40px;grid-template-areas:"top top" "rng wind" "main wind" "stats wind"}}
+.rng .step{margin-bottom:2px}
+.rng .in input{font-family:"Barlow Condensed",sans-serif;font-size:26px;font-weight:700;height:52px}
+.rng .step button{height:52px;width:52px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;align-items:start}
+.read{display:grid;gap:12px}
+.cell{border-top:2px solid var(--ink);padding-top:6px}
+.k{font-size:14px;font-weight:600;display:flex;gap:8px;align-items:center}
+.tag{font-size:13px;font-weight:600;border:1.5px solid currentColor;border-radius:5px;padding:0 5px;line-height:18px}
+.big{font-size:clamp(34px,9vw,64px);font-weight:700;line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big small{font-size:.38em;font-weight:600;margin-left:4px;color:var(--mut)}
+.sub{font-size:14px;color:var(--mut);font-variant-numeric:tabular-nums}
+.ret{display:grid;gap:6px;justify-items:center}
+.ret svg{width:100%;max-width:380px;aspect-ratio:1;display:block}
+.ret p{font-size:14px;text-align:center;font-weight:600}
+.ret select{max-width:240px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0;border-top:2px solid var(--ink)}
+.stats div{padding:8px 8px 8px 0;border-bottom:1px solid var(--fdeln)}
+.stats dt{font-size:13px;color:var(--mut);font-weight:600}
+.stats dd{margin:0;font:600 22px/1.15 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums}
+@media(min-width:700px){.stats{grid-template-columns:repeat(6,minmax(0,1fr))}.stats div{border-bottom:0}}
+.wind{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 18px;align-content:start}
+.wind h2{grid-column:1/-1;font-size:24px;margin:0}
+.wind .cbox{grid-row:span 3}
+.wind .col{display:grid;gap:14px;grid-row:span 3;align-content:start}
+@media(max-width:560px){.wind{grid-template-columns:minmax(0,1fr)}.wind .cbox,.wind .col{grid-row:auto}}
+.clock{position:relative;width:100%;max-width:250px;aspect-ratio:1;margin:2px auto 0}
+.clock svg{position:absolute;inset:0;width:100%;height:100%}
+.clock button{position:absolute;width:44px;height:44px;padding:0;border-radius:50%;transform:translate(-50%,-50%);font-size:18px;font-weight:700;border:1.5px solid transparent;background:var(--fld)}
+.clock button[aria-pressed=true]{background:var(--red);color:#fff;border-color:var(--red)}
+#windNote{font-size:13px;color:var(--mut);text-align:center;margin-top:4px}
+.two{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:6px}
+
+/* mini bar */
+.mini{position:fixed;left:0;right:0;top:0;z-index:5;background:var(--ink);color:var(--bg);display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px 16px;font-size:15px;transform:translateY(-110%);transition:transform .2s;cursor:pointer;border:0;border-radius:0;width:100%}
+.mini.on{transform:none}
+.mini b{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:reduce){.mini{transition:none}}
+
+/* trajectory + card */
+.sum{font-size:17px;max-width:70ch;margin-bottom:12px}
+#chart{width:100%;height:clamp(200px,34vw,300px);display:block}
+#chart text{font:13px Barlow,sans-serif;fill:var(--mut)}
+.cardhead{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:34px 0 12px}
+.cardhead h2{flex:1 1 100%;margin:0}
+.cardhead .f{width:96px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px;white-space:nowrap}
+th{font-size:13px;color:var(--mut);font-weight:600;text-align:right;padding:6px 10px;border-bottom:2px solid var(--ink)}
+td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+td:nth-child(2){font-weight:700}
+tr.on td{background:var(--hi);box-shadow:inset 0 2px 0 var(--red),inset 0 -2px 0 var(--red)}
+tr.ts td{color:var(--mut)}
+#copyMsg{font-size:14px;color:var(--mut)}
+
+/* setup */
+.sgrid{display:grid;gap:22px 40px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.sgrid{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}}
+fieldset{border:0;border-top:2px solid var(--ink);margin:0;padding:12px 0 0;min-width:0}
+legend{font:700 26px/1.1 "Barlow Condensed",sans-serif;padding:0 8px 0 0}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px 14px;margin-top:10px}
+.fields .w2{grid-column:span 2}
+@media(max-width:340px){.fields .w2{grid-column:auto}}
+.prow{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.prow .f{flex:1 1 220px}
+.chk{display:flex;gap:10px;align-items:center;min-height:44px;font-weight:600;font-size:15px}
+.info{font-size:15px;margin-top:10px;font-variant-numeric:tabular-nums}
+.info b{font-weight:700}
+.msg{font-size:14px;min-height:21px;margin-top:6px}
+.warn{color:var(--red);font-weight:600}
+.box{border-top:1px solid var(--fdeln);margin-top:16px;padding-top:12px}
+details{border-top:2px solid var(--ink);padding-top:10px;margin-top:28px}
+summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
+details ul{padding-left:20px;margin:6px 0 0;max-width:75ch}
+details li{margin-bottom:4px}
+</style>
+</head>
+<body>
+<button class="mini" id="mini" type="button" aria-label="Back to the solution"><span id="mR">600 yd</span><span>Elev <b id="mE">U 0.0</b></span><span>Wind <b id="mW">0.0</b></span><span id="mU">mil</span></button>
+
+<section class="band hero">
+<div class="wrap hgrid">
+  <div class="top">
+    <h1>Ballistic calculator</h1>
+    <div class="seg" role="group" aria-label="Units">
+      <button type="button" id="uImp" aria-pressed="true">Yards · in</button>
+      <button type="button" id="uMet" aria-pressed="false">Meters · cm</button>
+    </div>
+    <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
+    <p class="load" style="flex-basis:100%;margin:0"><span id="loadTxt">Loading rifle…</span> · <a href="#rifle">Change rifle</a></p>
+  </div>
+
+  <div class="rng">
+    <label for="range">Target range</label>
+    <div class="step">
+      <button type="button" data-for="range" data-d="-25" aria-label="25 closer">−</button>
+      <div class="in"><input type="number" id="range" inputmode="decimal" step="any" min="0"><span data-q="rc">yd</span></div>
+      <button type="button" data-for="range" data-d="25" aria-label="25 farther">+</button>
+    </div>
+    <input type="range" id="rangeS" min="0" max="2000" step="5" aria-label="Target range slider">
+  </div>
+
+  <div class="main">
+    <div class="read" id="read">
+      <div class="cell">
+        <div class="k">Elevation <span class="tag" id="eTag">dial</span></div>
+        <div class="big"><span id="oE">—</span><small class="uu">mil</small></div>
+        <div class="sub" id="oEc"></div>
+      </div>
+      <div class="cell">
+        <div class="k">Wind <span class="tag" id="wTag">hold</span></div>
+        <div class="big"><span id="oW">—</span><small class="uu">mil</small></div>
+        <div class="sub" id="oWc"></div>
+      </div>
+      <div class="cell" id="leadCell" hidden>
+        <div class="k">Lead <span class="tag">hold</span></div>
+        <div class="big"><span id="oL">—</span><small class="uu">mil</small></div>
+      </div>
+    </div>
+    <div class="ret">
+      <svg id="ret" viewBox="-11 -11 22 22" role="img" aria-label="Reticle showing where to put the target"></svg>
+      <p id="retCap">Put the target on the red dot</p>
+      <select id="dialm" aria-label="What is dialed on the turrets">
+        <option value="e">Dial elevation</option>
+        <option value="b">Dial both</option>
+        <option value="n">Hold both</option>
+      </select>
+    </div>
+  </div>
+
+  <dl class="stats">
+    <div><dt>Drop</dt><dd id="sDrop">—</dd></div>
+    <div><dt>Wind drift</dt><dd id="sDrift">—</dd></div>
+    <div><dt>Velocity</dt><dd id="sVel">—</dd></div>
+    <div><dt>Energy</dt><dd id="sEn">—</dd></div>
+    <div><dt>Flight time</dt><dd id="sTof">—</dd></div>
+    <div><dt>Mach</dt><dd id="sMach">—</dd></div>
+  </dl>
+
+  <div class="wind">
+    <h2>Wind and target</h2>
+    <div class="cbox">
+      <span class="lab">Wind from (12 = from the target)</span>
+      <div class="clock" id="clock"></div>
+      <p id="windNote"></p>
+    </div>
+    <div class="col">
+      <div>
+        <label for="wind">Wind speed</label>
+        <div class="step">
+          <button type="button" data-for="wind" data-d="-1" aria-label="Less wind">−</button>
+          <div class="in"><input type="number" id="wind" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
+          <button type="button" data-for="wind" data-d="1" aria-label="More wind">+</button>
+        </div>
+      </div>
+      <div>
+        <label for="angle">Shot angle (+ up, − down)</label>
+        <div class="in"><input type="number" id="angle" step="any" min="-80" max="80"><span>degrees</span></div>
+      </div>
+      <div>
+        <label for="tspd">Target moving</label>
+        <div class="two">
+          <div class="in"><input type="number" id="tspd" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
+          <select id="tdirM" aria-label="Target direction"><option value="R">to right</option><option value="L">to left</option></select>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+  <h2>Trajectory</h2>
+  <p class="sum" id="trajSum"></p>
+  <svg id="chart" role="img" aria-label="Bullet path relative to the line of sight"></svg>
+
+  <div class="cardhead">
+    <h2>Range card</h2>
+    <div class="f"><label for="cs">From</label><input type="number" id="cs" inputmode="decimal" step="any" min="0"></div>
+    <div class="f"><label for="ce">To</label><input type="number" id="ce" inputmode="decimal" step="any" min="0"></div>
+    <div class="f"><label for="cst">Every</label><input type="number" id="cst" inputmode="decimal" step="any" min="1"></div>
+    <button type="button" id="copyBtn">Copy card</button>
+  </div>
+  <p id="copyMsg" class="hint">Uses the wind and angle above. Grey rows are transonic (below Mach 1.2).</p>
+  <div class="scroll"><table id="card"><thead><tr id="cardH"></tr></thead><tbody id="cardB"></tbody></table></div>
+</div>
+</section>
+
+<section class="band setup" id="rifle">
+<div class="wrap sgrid">
+  <fieldset>
+    <legend>Rifle and load</legend>
+    <div class="prow" style="margin-top:10px">
+      <div class="f"><label for="prof">Profile</label><select id="prof"></select></div>
+      <button type="button" class="pri" id="saveBtn">Save as my rifle</button>
+      <button type="button" id="saveNewBtn" hidden>Save as new</button>
+      <button type="button" id="delBtn" hidden>Delete</button>
+    </div>
+    <p class="msg hint" id="profMsg">Common loads use typical published figures. Chronograph your own velocity.</p>
+    <div class="fields">
+      <div class="w2"><label for="pName">Name</label><input type="text" id="pName" autocomplete="off"></div>
+      <div><label for="mv">Muzzle velocity</label><div class="in"><input type="number" id="mv" inputmode="decimal" step="any"><span data-q="v">fps</span></div></div>
+      <div><label for="bc">Ballistic coefficient</label><input type="number" id="bc" inputmode="decimal" step="any"></div>
+      <div><label for="model">Drag model</label><select id="model"><option value="G7">G7 · boat-tail</option><option value="G1">G1 · most boxes</option></select></div>
+      <div><label for="wt">Bullet weight</label><div class="in"><input type="number" id="wt" inputmode="decimal" step="any"><span>gr</span></div></div>
+      <div><label for="sh">Scope height over bore</label><div class="in"><input type="number" id="sh" inputmode="decimal" step="any"><span data-q="sh">in</span></div></div>
+      <div><label for="zero">Zero range</label><div class="in"><input type="number" id="zero" inputmode="decimal" step="any"><span data-q="r">yd</span></div></div>
+      <div><label for="turret">Scope turrets</label><select id="turret"><option value="mil1">MIL, 0.1 per click</option><option value="mil05">MIL, 0.05 per click</option><option value="moa25">MOA, ¼ per click</option><option value="moa125">MOA, ⅛ per click</option><option value="moa5">MOA, ½ per click</option></select></div>
+      <div><label for="twist">Twist rate, 1 turn in</label><div class="in"><input type="number" id="twist" inputmode="decimal" step="any"><span data-q="tw">in</span></div></div>
+      <div><label for="tdir">Twist direction</label><select id="tdir"><option value="R">Right hand</option><option value="L">Left hand</option></select></div>
+      <div><label for="dia">Bullet diameter</label><div class="in"><input type="number" id="dia" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
+      <div><label for="len">Bullet length</label><div class="in"><input type="number" id="len" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
+      <div><label for="tsens">Powder temp sensitivity</label><div class="in"><input type="number" id="tsens" inputmode="decimal" step="any"><span data-q="ts">fps/°F</span></div></div>
+      <div><label for="mvT">Velocity measured at</label><div class="in"><input type="number" id="mvT" step="any"><span data-q="t">°F</span></div></div>
+    </div>
+    <p class="info" id="sgInfo"></p>
+    <div class="box">
+      <span class="lab">True the velocity from a real drop</span>
+      <div class="fields" style="margin-top:4px">
+        <div><label for="trR">At range</label><div class="in"><input type="number" id="trR" inputmode="decimal" step="any"><span data-q="rc">yd</span></div></div>
+        <div><label for="trE">I actually dialed</label><div class="in"><input type="number" id="trE" inputmode="decimal" step="any"><span class="uu">mil</span></div></div>
+        <div style="align-self:end"><button type="button" id="trBtn">Find velocity</button></div>
+      </div>
+      <p class="msg" id="trMsg"></p>
+    </div>
+  </fieldset>
+
+  <div>
+    <fieldset>
+      <legend>Air</legend>
+      <div class="fields">
+        <div><label for="temp">Temperature</label><div class="in"><input type="number" id="temp" step="any"><span data-q="t">°F</span></div></div>
+        <div><label for="hum">Humidity</label><div class="in"><input type="number" id="hum" inputmode="decimal" step="any" min="0" max="100"><span>%</span></div></div>
+        <div><label for="press">Pressure</label><div class="in"><input type="number" id="press" inputmode="decimal" step="any"><span data-q="p">inHg</span></div></div>
+        <div><label for="ptype">Pressure is</label><select id="ptype"><option value="sl">Weather report</option><option value="stn">Station (Kestrel)</option></select></div>
+        <div><label for="alt">Altitude</label><div class="in"><input type="number" id="alt" step="any"><span data-q="alt">ft</span></div></div>
+        <div style="align-self:end"><button type="button" id="stdBtn">Standard day</button></div>
+      </div>
+      <p class="info" id="airInfo"></p>
+      <p class="hint" style="margin-top:4px">Sample conditions are filled in. Enter yours, or tap Standard day.</p>
+    </fieldset>
+
+    <fieldset style="margin-top:24px">
+      <legend>Extras</legend>
+      <label class="chk"><input type="checkbox" id="spinOn"> Include spin drift</label>
+      <label class="chk"><input type="checkbox" id="corOn"> Include Coriolis (past about 800 yd)</label>
+      <div class="fields" id="corF">
+        <div><label for="lat">Latitude</label><div class="in"><input type="number" id="lat" step="any" min="-90" max="90"><span>° N</span></div></div>
+        <div><label for="az">Shooting toward</label><div class="in"><input type="number" id="az" inputmode="decimal" step="any" min="0" max="360"><span>° bearing</span></div></div>
+      </div>
+      <p class="hint" style="margin-top:6px">Southern latitudes are negative. Bearing: 0 north, 90 east.</p>
+    </fieldset>
+  </div>
+
+  <details style="grid-column:1/-1">
+    <summary>How it calculates</summary>
+    <ul>
+      <li>Point-mass solver using the standard G1 and G7 drag tables, stepped with fourth-order Runge–Kutta in three dimensions.</li>
+      <li>Air density comes from temperature, pressure and humidity, and thins as the bullet climbs. Sea-level pressure is converted to station pressure using your altitude.</li>
+      <li>Range is line-of-sight (what a rangefinder reads). Uphill and downhill shots use the real gravity direction, not a cosine shortcut.</li>
+      <li>Zero is found for a level shot in the current air. Spin drift uses Miller stability and the Litz formula. Coriolis uses the Earth's full rotation, including the vertical Eötvös effect.</li>
+      <li>Checked against the open-source py-ballisticcalc library: within 0.1 in at 1,000 yd for G1 and G7 loads, level and 20° uphill.</li>
+      <li>Treat the output as a starting point. Confirm on paper or steel and true your velocity above.</li>
+    </ul>
+  </details>
+</div>
+</section>
+
+<script src="solver.js"></script>
+<script>
+{
+const B = window.Ballistics;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const PRESETS = [
+  {id:'p65cm', pName:'6.5 Creedmoor · 140 gr ELD Match', mv:2710, bc:.326, model:'G7', wt:140, dia:.264, len:1.42, twist:8, tdir:'R', sh:1.9, zero:100, tsens:0, mvT:59, turret:'mil1'},
+  {id:'p308', pName:'.308 Win · 175 gr Sierra MatchKing', mv:2600, bc:.243, model:'G7', wt:175, dia:.308, len:1.24, twist:10, tdir:'R', sh:1.75, zero:100, tsens:0, mvT:59, turret:'mil1'},
+  {id:'p223', pName:'.223 Rem · 77 gr Sierra MatchKing', mv:2750, bc:.372, model:'G1', wt:77, dia:.224, len:.994, twist:8, tdir:'R', sh:2.6, zero:100, tsens:0, mvT:59, turret:'mil1'},
+  {id:'p6cm', pName:'6mm Creedmoor · 108 gr ELD Match', mv:2960, bc:.270, model:'G7', wt:108, dia:.243, len:1.27, twist:7.5, tdir:'R', sh:1.9, zero:100, tsens:0, mvT:59, turret:'mil1'},
+  {id:'p65prc', pName:'6.5 PRC · 147 gr ELD Match', mv:2910, bc:.351, model:'G7', wt:147, dia:.264, len:1.52, twist:8, tdir:'R', sh:1.9, zero:100, tsens:0, mvT:59, turret:'mil1'},
+  {id:'p300', pName:'.300 Win Mag · 215 gr Berger Hybrid', mv:2850, bc:.354, model:'G7', wt:215, dia:.308, len:1.56, twist:10, tdir:'R', sh:1.9, zero:100, tsens:0, mvT:59, turret:'mil1'},
+];
+const PF = ['pName','mv','bc','model','wt','dia','len','twist','tdir','sh','zero','tsens','mvT','turret'];
+// quantity: [metric factor or 'T', imperial unit, metric unit, imperial decimals, metric decimals]
+const Q = {v:[.3048,'fps','m/s',1,1], rc:[.9144,'yd','m',1,1], r:[.9144,'yd','m',1,1], sh:[2.54,'in','cm',3,2], sm:[25.4,'in','mm',4,2], tw:[25.4,'in','mm',2,0],
+  t:['T','°F','°C',1,1], p:[33.8639,'inHg','hPa',3,1], w:[.44704,'mph','m/s',1,1], alt:[.3048,'ft','m',1,1], ts:[.54864,'fps/°F','m/s/°C',3,3]};
+const NUM = {range:'rc', wind:'w', angle:null, tspd:'w', mv:'v', bc:null, wt:null, dia:'sm', len:'sm', twist:'tw', sh:'sh', zero:'r', tsens:'ts', mvT:'t',
+  temp:'t', press:'p', alt:'alt', hum:null, lat:null, az:null, cs:'rc', ce:'rc', cst:'rc', trR:'rc', trE:null};
+const SEL = ['model','tdir','turret','ptype','tdirM','dialm'];
+const CHK = ['spinOn','corOn'];
+const SNAP = {range:5, cs:25, ce:50, trR:5};
+const TUR = {mil1:['mil',.1,1], mil05:['mil',.05,2], moa25:['MOA',.25,2], moa125:['MOA',.125,3], moa5:['MOA',.5,1]};
+const DEF = Object.assign({units:'imp', range:600, wind:10, clock:3, angle:0, tspd:0, tdirM:'R', dialm:'e', prof:'p65cm',
+  temp:72, press:30.02, ptype:'sl', alt:1200, hum:40, spinOn:true, corOn:false, lat:40, az:0, cs:100, ce:1000, cst:100, trR:'', trE:''}, PRESETS[0]);
+delete DEF.id;
+
+let S = {};
+let last = null;
+const store = {col:null, db:[], ready:false};
+
+const met = () => S.units === 'met';
+const toDisp = (q, v) => !q || !met() ? v : Q[q][0] === 'T' ? (v - 32) * 5 / 9 : v * Q[q][0];
+const toCanon = (q, v) => !q || !met() ? v : Q[q][0] === 'T' ? v * 9 / 5 + 32 : v / Q[q][0];
+const uName = q => Q[q][met() ? 2 : 1];
+const num = (v, d) => (+v).toLocaleString('en-US', {minimumFractionDigits:d, maximumFractionDigits:d});
+const tur = () => TUR[S.turret] || TUR.mil1;
+const angU = rad => rad * (tur()[0] === 'mil' ? 1000 : 10800 / Math.PI);
+const rd = (v, d) => String(+(+v).toFixed(d));
+
+/* ---------- fields ---------- */
+function showField(id) {
+  const el = $(id);
+  if (!el) return;
+  if (id in NUM) {
+    const v = S[id], q = NUM[id];
+    if (v === '' || v == null || !isFinite(v)) { el.value = ''; return; }
+    const x = toDisp(q, +v);
+    el.value = q ? rd(x, Q[q][met() ? 4 : 3]) : rd(x, 4);
+  } else if (CHK.includes(id)) el.checked = !!S[id];
+  else el.value = S[id] ?? '';
+}
+function showAll() {
+  for (const id of [...Object.keys(NUM), ...SEL, ...CHK, 'pName']) showField(id);
+  document.querySelectorAll('[data-q]').forEach(s => s.textContent = uName(s.dataset.q));
+  $('uImp').setAttribute('aria-pressed', !met());
+  $('uMet').setAttribute('aria-pressed', met());
+  const rs = $('rangeS');
+  rs.max = met() ? 1800 : 2000;
+  rs.value = Math.round(toDisp('rc', S.range));
+  $('corF').hidden = !S.corOn;
+}
+function readField(id) {
+  const el = $(id);
+  if (id in NUM) {
+    const raw = el.value.trim().replace(',', '.');
+    if (raw === '' && (id === 'trR' || id === 'trE')) { S[id] = ''; return true; }
+    const v = parseFloat(raw);
+    if (!isFinite(v)) return false;
+    S[id] = toCanon(NUM[id], v);
+  } else if (CHK.includes(id)) S[id] = el.checked;
+  else S[id] = el.value;
+  return true;
+}
+
+/* ---------- solve ---------- */
+function params() {
+  const P = S.ptype === 'sl' ? B.stationPressure(S.press, S.alt) : S.press;
+  return {bc:+S.bc, model:S.model, mv:+S.mv, weight:+S.wt, diameter:+S.dia, length:S.spinOn ? +S.len : 0, twist:+S.twist, twistDir:S.tdir,
+    sightHeight:+S.sh, zeroRange:+S.zero, tempF:+S.temp, pressure:P, humidity:+S.hum, tempSens:+S.tsens || 0, mvTemp:+S.mvT,
+    windMph:+S.wind, windClock:S.clock, angle:+S.angle || 0, targetMph:(+S.tspd || 0) * (S.tdirM === 'L' ? -1 : 1),
+    coriolis:!!S.corOn, latitude:+S.lat, azimuth:+S.az};
+}
+function valid(p) {
+  return p.bc > 0 && p.mv > 100 && p.weight > 0 && p.zeroRange > 0 && p.pressure > 5 && isFinite(p.tempF) && p.sightHeight >= 0;
+}
+const key = yd => (+yd).toFixed(3);
+
+function compute() {
+  const p = params();
+  if (!valid(p)) { last = null; renderBad(); return; }
+  const dU = v => toDisp('rc', v), cU = v => toCanon('rc', v);
+  const cs = Math.max(0, toDisp('rc', S.cs)), ce = Math.max(cs, toDisp('rc', S.ce)), st = Math.max(1, toDisp('rc', S.cst));
+  const card = [];
+  for (let r = cs; r <= ce + 1e-9 && card.length < 200; r += st) card.push(Math.round(r * 1000) / 1000);
+  const xmaxD = Math.max(ce, dU(S.range)) || 100;
+  const chart = Array.from({length:121}, (_, i) => xmaxD * i / 120);
+  const ranges = [S.range, ...card.map(cU), ...chart.map(cU)];
+  const res = B.solve({...p, ranges});
+  const map = new Map(res.rows.map(r => [key(r.range), r]));
+  last = {p, res, map, card, chart, xmaxD,
+    tgt: map.get(key(S.range)),
+    cardRows: card.map(d => ({d, r: map.get(key(cU(d)))})).filter(o => o.r),
+    chartRows: chart.map(d => ({d, r: map.get(key(cU(d)))})).filter(o => o.r)};
+  render();
+}
+
+/* ---------- render ---------- */
+function fmtA(v, pos, neg) {
+  const [, click, dec] = tur();
+  const n = Math.round(v / click);
+  if (n === 0) return {t: (0).toFixed(dec), n};
+  return {t: (n > 0 ? pos : neg) + ' ' + num(Math.abs(n * click), dec), n};
+}
+function clicksTxt(n, pos, neg) {
+  return n === 0 ? 'no clicks' : `${Math.abs(n)} click${Math.abs(n) === 1 ? '' : 's'} ${n > 0 ? pos : neg}`;
+}
+const lenD = inch => met() ? inch * 2.54 : inch;
+const lenU = () => met() ? 'cm' : 'in';
+const side = v => (Math.abs(v) < .05 ? '' : v > 0 ? 'R ' : 'L ') + num(Math.abs(v), 1);
+
+function renderBad() {
+  for (const id of ['oE','oW','oL','sDrop','sDrift','sVel','sEn','sTof','sMach']) $(id).textContent = '—';
+  $('oEc').textContent = 'Check the rifle and air inputs';
+  $('oWc').textContent = '';
+  $('cardB').innerHTML = '';
+  $('trajSum').textContent = 'Fill in velocity, ballistic coefficient, weight, zero and pressure to see the path.';
+  $('chart').innerHTML = '';
+  drawReticle(null);
+}
+
+function render() {
+  const {res, tgt} = last;
+  const uu = tur()[0];
+  document.querySelectorAll('.uu').forEach(s => s.textContent = uu);
+  $('mU').textContent = uu;
+  const rTxt = `${num(toDisp('rc', S.range), 0)} ${uName('rc')}`;
+  $('mR').textContent = rTxt;
+  const dial = S.dialm;
+  $('eTag').textContent = dial === 'n' ? 'hold' : 'dial';
+  $('wTag').textContent = dial === 'b' ? 'dial' : 'hold';
+  if (!tgt) {
+    for (const id of ['oE','oW','sDrop','sDrift','sVel','sEn','sTof','sMach','mE','mW']) $(id).textContent = '—';
+    $('oEc').textContent = 'Beyond this load’s reach'; $('oWc').textContent = '';
+    $('leadCell').hidden = true;
+    drawReticle(null);
+  } else {
+    const e = fmtA(angU(tgt.elev), 'U', 'D');
+    const w = fmtA(angU(tgt.wind), 'R', 'L');
+    $('oE').textContent = e.t; $('mE').textContent = e.t;
+    $('oW').textContent = w.t; $('mW').textContent = w.t;
+    $('oEc').textContent = clicksTxt(e.n, 'up', 'down');
+    $('oWc').textContent = clicksTxt(w.n, 'right', 'left');
+    const hasLead = (+S.tspd || 0) > 0;
+    $('leadCell').hidden = !hasLead;
+    if (hasLead) $('oL').textContent = fmtA(angU(tgt.lead), 'R', 'L').t;
+    $('sDrop').textContent = `${num(lenD(tgt.drop), 1)} ${lenU()}`;
+    $('sDrift').textContent = `${side(lenD(tgt.drift))} ${lenU()}`;
+    $('sVel').textContent = `${num(toDisp('v', tgt.vel), 0)} ${uName('v')}`;
+    $('sEn').textContent = met() ? `${num(tgt.energy * 1.35582, 0)} J` : `${num(tgt.energy, 0)} ft·lb`;
+    $('sTof').textContent = `${num(tgt.tof, 2)} s`;
+    $('sMach').textContent = num(tgt.mach, 2) + (tgt.mach < 1 ? ' sub' : tgt.mach < 1.2 ? ' trans' : '');
+    drawReticle(tgt);
+  }
+  renderWind();
+  renderCard();
+  renderSum();
+  drawChart();
+  renderInfo();
+  renderLoad();
+}
+
+function renderLoad() {
+  const z = `${rd(toDisp('r', S.zero), 1)} ${uName('r')} zero`;
+  $('loadTxt').textContent = `${S.pName || 'Unnamed rifle'} · ${S.model} ${rd(S.bc, 3)} · ${num(toDisp('v', S.mv), 0)} ${uName('v')} · ${z}`;
+}
+
+function renderInfo() {
+  const {res, p} = last;
+  const da = 145442.16 * (1 - Math.pow(res.densityRatio, 0.234969));
+  const stn = S.ptype === 'sl' ? ` · station pressure <b>${esc(rd(toDisp('p', p.pressure), met() ? 1 : 2))} ${uName('p')}</b>` : '';
+  $('airInfo').innerHTML = `Density altitude <b>${num(toDisp('alt', da), 0)} ${uName('alt')}</b> · air density <b>${num(res.densityRatio * 100, 1)}%</b> of standard · speed of sound <b>${num(toDisp('v', res.sound), 0)} ${uName('v')}</b>${stn}`;
+  let sg = '';
+  if (!S.spinOn) sg = 'Spin drift is off.';
+  else if (!res.sg) sg = 'Enter twist, diameter and length to get stability and spin drift.';
+  else {
+    const s = res.sg, word = s >= 1.5 ? 'stable' : s >= 1.0 ? 'marginal, may cost BC' : 'unstable, faster twist needed';
+    sg = `Gyroscopic stability <b>Sg ${num(s, 2)}</b>, ${word}.`;
+  }
+  if (Math.abs(res.mv - S.mv) > .5) sg += ` Velocity today: <b>${num(toDisp('v', res.mv), 0)} ${uName('v')}</b> after temperature.`;
+  if (!res.zeroOk) sg += ' <span class="warn">Couldn’t solve the zero; check zero range and velocity.</span>';
+  $('sgInfo').innerHTML = sg;
+}
+
+function renderSum() {
+  const {res, tgt} = last;
+  const parts = [];
+  if (tgt) parts.push(`At ${num(toDisp('rc', S.range), 0)} ${uName('rc')} the bullet drops ${num(Math.abs(lenD(tgt.drop)), 1)} ${lenU()} below your line of sight and arrives at ${num(toDisp('v', tgt.vel), 0)} ${uName('v')}.`);
+  if (res.transonic != null) parts.push(`It goes transonic at ${num(toDisp('rc', res.transonic), 0)} ${uName('rc')}${res.subsonic != null ? ` and subsonic at ${num(toDisp('rc', res.subsonic), 0)} ${uName('rc')}` : ''}, where accuracy gets less predictable.`);
+  else parts.push(`It stays above Mach 1.2 out to ${num(last.xmaxD, 0)} ${uName('rc')}.`);
+  $('trajSum').textContent = parts.join(' ');
+}
+
+function renderCard() {
+  const lu = lenU(), au = tur()[0];
+  $('cardH').innerHTML = [`Range (${uName('rc')})`, `Elev (${au})`, 'Clicks', `Wind (${au})`, `Drop (${lu})`, `Drift (${lu})`, `Velocity (${uName('v')})`, `Energy (${met() ? 'J' : 'ft·lb'})`, 'Time (s)']
+    .map(h => `<th scope="col">${esc(h)}</th>`).join('');
+  const tD = toDisp('rc', S.range);
+  let near = null, best = Infinity;
+  for (const o of last.cardRows) { const g = Math.abs(o.d - tD); if (g < best) { best = g; near = o.d; } }
+  const st = toDisp('rc', S.cst);
+  $('cardB').innerHTML = last.cardRows.map(({d, r}) => {
+    const e = fmtA(angU(r.elev), 'U', 'D'), w = fmtA(angU(r.wind), 'R', 'L');
+    const cls = [d === near && best <= st / 2 ? 'on' : '', r.mach < 1.2 ? 'ts' : ''].join(' ').trim();
+    return `<tr${cls ? ` class="${cls}"` : ''}><td>${num(d, 0)}</td><td>${e.t}</td><td>${e.n}</td><td>${w.t}</td><td>${num(lenD(r.drop), 1)}</td><td>${side(lenD(r.drift))}</td><td>${num(toDisp('v', r.vel), 0)}</td><td>${num(met() ? r.energy * 1.35582 : r.energy, 0)}</td><td>${num(r.tof, 2)}</td></tr>`;
+  }).join('');
+}
+
+function renderWind() {
+  const c = S.clock, deg = c * 30, W = toDisp('w', +S.wind || 0);
+  const cross = Math.abs(Math.sin(deg * Math.PI / 180)) * W, head = -Math.cos(deg * Math.PI / 180) * W;
+  const hw = Math.abs(head) < .05 ? '' : ` · ${head > 0 ? 'head' : 'tail'}wind ${num(Math.abs(head), 1)}`;
+  $('windNote').textContent = `${c} o’clock · crosswind ${num(cross, 1)} ${uName('w')}${hw}`;
+  document.querySelectorAll('#clock button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.c === c));
+  const a = deg * Math.PI / 180, R = 34, sx = 50 + R * Math.sin(a), sy = 50 - R * Math.cos(a);
+  const ex = 50 + 11 * Math.sin(a), ey = 50 - 11 * Math.cos(a);
+  const len = Math.hypot(ex - sx, ey - sy), ux = (ex - sx) / len, uy = (ey - sy) / len;
+  const hx = ex - ux * 7, hy = ey - uy * 7;
+  $('clockArrow').setAttribute('d', W > 0
+    ? `M${sx} ${sy}L${hx} ${hy}M${ex} ${ey}L${hx - uy * 4.5} ${hy + ux * 4.5}L${hx + uy * 4.5} ${hy - ux * 4.5}Z`
+    : '');
+}
+
+function buildClock() {
+  const pos = c => { const a = c * Math.PI / 6; return [50 + 42 * Math.sin(a), 50 - 42 * Math.cos(a)]; };
+  $('clock').innerHTML = `<svg viewBox="0 0 100 100" aria-hidden="true">
+    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--fdeln)" stroke-width="1.2"/>
+    <circle cx="50" cy="50" r="5" fill="var(--ink)"/>
+    <path d="M50 44V20" stroke="var(--ink)" stroke-width="1" stroke-dasharray="2 2"/>
+    <path id="clockArrow" fill="var(--red)" stroke="var(--red)" stroke-width="3" stroke-linecap="round"/>
+  </svg>` + Array.from({length:12}, (_, i) => i + 1).map(c => {
+    const [x, y] = pos(c);
+    return `<button type="button" data-c="${c}" style="left:${x}%;top:${y}%" aria-label="Wind from ${c} o'clock">${c}</button>`;
+  }).join('');
+}
+
+function drawReticle(t) {
+  const svg = $('ret'), big = svg.clientWidth >= 260;
+  const isMil = tur()[0] === 'mil';
+  const lines = [];
+  const tick = (x, y, horiz, l) => horiz ? lines.push(`M${x} ${-l}V${l}`) : lines.push(`M${-l} ${y}H${l}`);
+  const labels = [];
+  if (isMil) {
+    for (let i = -10; i <= 10; i += .5) {
+      if (!i) continue;
+      const whole = Number.isInteger(i), l = whole ? (i % 2 ? .35 : .55) : .2;
+      if (!whole && Math.abs(i) > 5) continue;
+      tick(i, 0, true, l); tick(0, i, false, l);
+      if (big && whole && i % 2 === 0 && Math.abs(i) < 9) { labels.push([i, 1.5, Math.abs(i)]); if (i > 0) labels.push([-1.3, i + .35, i]); }
+    }
+  } else {
+    const m = .2909;
+    for (let k = 2; k <= 34; k += 2) for (const s of [-1, 1]) {
+      const v = s * k * m, l = k % 10 ? .3 : .6;
+      tick(v, 0, true, l); tick(0, v, false, l);
+      if (big && k % 10 === 0 && k < 31) { labels.push([v, 1.6, k]); if (s > 0) labels.push([-1.5, v + .35, k]); }
+    }
+  }
+  let plate = '', dot = '', off = false;
+  if (t) {
+    const lead = +S.tspd > 0 ? t.lead : 0;
+    const hx = -((S.dialm === 'b' ? 0 : t.wind) + lead) * 1000;
+    const hy = S.dialm === 'n' ? t.elev * 1000 : 0;
+    let x = hx, y = hy;
+    const d = Math.hypot(x, y);
+    if (d > 9.6) { x = x / d * 9.6; y = y / d * 9.6; off = true; }
+    const pr = Math.max(.25, Math.min(3, (met() ? 15 / 2.54 : 6) / (t.range * 36) * 1000));
+    if (!off) plate = `<circle cx="${x}" cy="${y}" r="${pr}" fill="var(--plate)" opacity=".9"/>`;
+    dot = `<circle cx="${x}" cy="${y}" r=".24" fill="#e0102f" stroke="#fff" stroke-width=".08"/>`;
+    const hold = S.dialm === 'n' ? [fmtA(angU(t.elev), 'high', 'low').t, fmtA(angU(t.wind + lead), 'right', 'left').t] : [fmtA(angU((S.dialm === 'b' ? 0 : t.wind) + lead), 'right', 'left').t];
+    const holdTxt = hold.filter(h => !/^0(\.0+)?$/.test(h)).join(', ');
+    $('retCap').textContent = off ? 'Hold is past the reticle: dial it' : holdTxt ? `Hold ${holdTxt} ${tur()[0]}. Put the target on the red dot.` : 'Hold center';
+  } else $('retCap').textContent = '';
+  svg.innerHTML = `<defs><clipPath id="rc"><circle r="10.4"/></clipPath><radialGradient id="gl"><stop offset="0" style="stop-color:var(--glass)"/><stop offset="1" style="stop-color:var(--glass2)"/></radialGradient></defs>
+    <circle r="11" fill="#141412"/>
+    <g clip-path="url(#rc)">
+      <rect x="-11" y="-11" width="22" height="22" fill="url(#gl)"/>
+      ${plate}
+      <path d="M-11 0H11M0 -11V11" stroke="var(--rk)" stroke-width=".06"/>
+      <path d="${lines.join('')}" stroke="var(--rk)" stroke-width=".07"/>
+      <path d="M-11 0H-8.6M8.6 0H11M0 8.6V11M0 -11V-8.6" stroke="var(--rk)" stroke-width=".5"/>
+      ${labels.map(([x, y, s]) => `<text x="${x}" y="${y}" font-size="1" text-anchor="middle" fill="var(--rk)" font-family="Barlow,sans-serif">${s}</text>`).join('')}
+      ${dot}
+    </g>
+    <circle r="10.6" fill="none" stroke="#141412" stroke-width=".5"/>`;
+}
+
+function ticks(a, b, n) {
+  const span = b - a || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= raw) || 10 * mag;
+  const out = [];
+  for (let v = Math.ceil(a / step) * step; v <= b + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+function drawChart() {
+  const svg = $('chart');
+  if (!last || !last.chartRows.length) { svg.innerHTML = ''; return; }
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 240;
+  const m = {l:52, r:14, t:22, b:30};
+  const pts = last.chartRows.map(o => ({x:o.d, y:lenD(o.r.drop)}));
+  const xmax = last.xmaxD;
+  let y0 = Math.min(0, ...pts.map(p => p.y)), y1 = Math.max(0, ...pts.map(p => p.y));
+  const pad = (y1 - y0) * .08 || 1; y0 -= pad; y1 += pad;
+  const sx = x => m.l + x / xmax * (W - m.l - m.r), sy = y => m.t + (y1 - y) / (y1 - y0) * (H - m.t - m.b);
+  const xt = ticks(0, xmax, Math.max(3, Math.floor(W / 110))), yt = ticks(y0, y1, 4);
+  const res = last.res;
+  let g = '';
+  const tr = res.transonic != null ? toDisp('rc', res.transonic) : null;
+  if (tr != null && tr < xmax) {
+    g += `<rect x="${sx(tr)}" y="${m.t}" width="${sx(xmax) - sx(tr)}" height="${H - m.t - m.b}" fill="var(--hi)"/>`;
+    if (sx(xmax) - sx(tr) > 80) g += `<text x="${sx(tr) + 6}" y="${m.t + 16}">Transonic</text>`;
+  }
+  g += yt.map(v => `<path d="M${m.l} ${sy(v)}H${W - m.r}" stroke="var(--line)"/><text x="${m.l - 6}" y="${sy(v) + 4}" text-anchor="end">${num(v, 0)}</text>`).join('');
+  g += xt.map((v, i) => { const lastT = i === xt.length - 1, x = sx(v), edge = x > W - 40;
+    return `<text x="${edge ? W - m.r : x}" y="${H - 8}" text-anchor="${edge ? 'end' : 'middle'}">${num(v, 0)}${lastT ? ' ' + uName('rc') : ''}</text>`; }).join('');
+  g += `<text x="${m.l - 6}" y="${m.t - 8}" text-anchor="end">${lenU()}</text>`;
+  g += `<path d="M${m.l} ${sy(0)}H${W - m.r}" stroke="var(--ink)" stroke-dasharray="5 4" stroke-width="1.2"/>`;
+  g += `<text x="${W - m.r}" y="${sy(0) - 6}" text-anchor="end">Line of sight</text>`;
+  g += `<path d="M${pts.map(p => `${sx(p.x).toFixed(1)} ${sy(p.y).toFixed(1)}`).join('L')}" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linejoin="round"/>`;
+  const zd = toDisp('r', S.zero);
+  if (zd <= xmax) g += `<circle cx="${sx(zd)}" cy="${sy(0)}" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><text x="${sx(zd)}" y="${sy(0) + 20}" text-anchor="middle">Zero</text>`;
+  const t = last.tgt;
+  if (t) {
+    const tx = sx(toDisp('rc', S.range)), ty = sy(lenD(t.drop));
+    const right = tx > W - 150;
+    g += `<path d="M${tx} ${m.t}V${H - m.b}" stroke="var(--red)" stroke-width="2"/><circle cx="${tx}" cy="${ty}" r="5.5" fill="var(--red)"/>`;
+    g += `<text x="${tx + (right ? -8 : 8)}" y="${Math.max(m.t + 14, ty - 10)}" text-anchor="${right ? 'end' : 'start'}" style="fill:var(--ink);font-weight:600">${num(toDisp('rc', S.range), 0)} ${uName('rc')}: ${num(lenD(t.drop), 1)} ${lenU()}</text>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = g;
+}
+
+/* ---------- copy card ---------- */
+async function copyCard() {
+  const au = tur()[0], lu = lenU();
+  const head = [`Range ${uName('rc')}`, `Elev ${au}`, 'Clicks', `Wind ${au}`, `Drop ${lu}`, `Vel ${uName('v')}`, 'Time s'];
+  const rows = last ? last.cardRows.map(({d, r}) => {
+    const e = fmtA(angU(r.elev), 'U', 'D'), w = fmtA(angU(r.wind), 'R', 'L');
+    return [num(d, 0), e.t, String(e.n), w.t, num(lenD(r.drop), 1), num(toDisp('v', r.vel), 0), num(r.tof, 2)];
+  }) : [];
+  const wd = head.map((h, i) => Math.max(h.length, ...rows.map(r => r[i].length)) + 2);
+  const line = r => r.map((c, i) => c.padEnd(wd[i])).join('').trimEnd();
+  const pres = `${rd(toDisp('p', S.press), met() ? 1 : 2)} ${uName('p')} ${S.ptype === 'sl' ? 'sea level' : 'station'}`;
+  const txt = [
+    `${S.pName} — ${S.model} ${rd(S.bc, 3)}, ${num(toDisp('v', S.mv), 0)} ${uName('v')}, ${rd(toDisp('r', S.zero), 1)} ${uName('r')} zero`,
+    `${rd(toDisp('t', S.temp), 1)}${uName('t')}, ${pres}, ${num(toDisp('alt', S.alt), 0)} ${uName('alt')}, ${rd(S.hum, 0)}% RH · wind ${rd(toDisp('w', S.wind), 1)} ${uName('w')} from ${S.clock} o'clock · angle ${rd(S.angle || 0, 1)}°`,
+    '', line(head), ...rows.map(line)].join('\n');
+  try { await navigator.clipboard.writeText(txt); $('copyMsg').textContent = 'Range card copied. Paste it into Notes or a message.'; }
+  catch { $('copyMsg').textContent = 'Copying isn’t allowed here. Select the table and copy it instead.'; }
+}
+
+/* ---------- velocity truing ---------- */
+function trueMv() {
+  const msg = $('trMsg');
+  const r = +S.trR, obs = parseFloat($('trE').value);
+  if (!(r > 0) || !isFinite(obs)) { msg.textContent = 'Enter the range and the elevation that actually hit.'; return; }
+  const p = params();
+  if (!valid(p)) { msg.textContent = 'Fill in the rifle and air first.'; return; }
+  const elevAt = mv => { const row = B.solve({...p, mv, tempSens:0, windMph:0, ranges:[r]}).rows[0]; return row ? angU(row.elev) : NaN; };
+  const base = p.mv + (p.tempSens || 0) * (p.tempF - p.mvTemp);
+  let lo = base * .7, hi = base * 1.3;
+  const fl = elevAt(lo), fh = elevAt(hi);
+  if (!(fl >= obs && fh <= obs)) { msg.textContent = 'That elevation is too far from this load to solve. Check the BC and range.'; return; }
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (elevAt(mid) > obs) lo = mid; else hi = mid; }
+  const found = (lo + hi) / 2;
+  const newMv = found - (p.tempSens || 0) * (p.tempF - p.mvTemp);
+  const was = S.mv;
+  S.mv = Math.round(newMv * 10) / 10;
+  showField('mv'); markDirty(); changed();
+  msg.textContent = `Muzzle velocity set to ${num(toDisp('v', S.mv), 0)} ${uName('v')} (was ${num(toDisp('v', was), 0)}). Save the rifle to keep it.`;
+}
+
+/* ---------- rifles: Claude account if available, this device otherwise ---------- */
+const LKEY = 'ballistic.rifles.v1', SKEY = 'ballistic.state.v1';
+const localRifles = () => { try { return JSON.parse(localStorage.getItem(LKEY) || '[]'); } catch { return []; } };
+const saveLocal = list => { try { localStorage.setItem(LKEY, JSON.stringify(list)); } catch {} };
+const myRifles = () => {
+  const out = [...store.db], ids = new Set(out.map(r => r.id));
+  for (const r of localRifles()) if (!ids.has(r.id)) out.push({...r, local:true});
+  return out.sort((a, b) => String(a.pName).localeCompare(String(b.pName)));
+};
+const isMine = id => myRifles().some(r => r.id === id);
+
+function renderProfiles() {
+  const sel = $('prof');
+  sel.textContent = '';
+  const mine = myRifles();
+  const add = (parent, r) => { const o = document.createElement('option'); o.value = r.id; o.textContent = r.pName || 'Unnamed rifle'; parent.appendChild(o); };
+  if (mine.length) { const g = document.createElement('optgroup'); g.label = 'My rifles'; mine.forEach(r => add(g, r)); sel.appendChild(g); }
+  const g2 = document.createElement('optgroup'); g2.label = 'Common loads'; PRESETS.forEach(r => add(g2, r)); sel.appendChild(g2);
+  if (!mine.some(r => r.id === S.prof) && !PRESETS.some(r => r.id === S.prof)) {
+    const o = document.createElement('option'); o.value = S.prof || ''; o.textContent = S.prof && !store.ready ? (S.pName || 'Saved rifle') : 'Custom (not saved)'; sel.prepend(o);
+  }
+  sel.value = S.prof || '';
+  const m = isMine(S.prof);
+  $('saveBtn').textContent = m ? (S.dirty ? 'Save changes' : 'Saved') : 'Save as my rifle';
+  $('saveBtn').disabled = m && !S.dirty;
+  $('saveNewBtn').hidden = !m;
+  $('delBtn').hidden = !m;
+  $('delBtn').textContent = 'Delete';
+}
+function loadProfile(id) {
+  const r = myRifles().find(x => x.id === id) || PRESETS.find(x => x.id === id);
+  if (!r) return;
+  for (const k of PF) if (r[k] !== undefined) S[k] = r[k];
+  S.prof = id; S.dirty = false;
+  for (const k of PF) showField(k);
+  $('profMsg').textContent = PRESETS.some(x => x.id === id) ? 'Common loads use typical published figures. Chronograph your own velocity.' : '';
+  renderProfiles(); changed();
+}
+function markDirty() { if (!S.dirty) { S.dirty = true; renderProfiles(); } }
+async function saveRifle(asNew) {
+  const name = (S.pName || '').trim();
+  if (!name) { $('profMsg').textContent = 'Give the rifle a name first.'; $('pName').focus(); return; }
+  const id = !asNew && isMine(S.prof) ? S.prof : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const rec = {}; for (const k of PF) rec[k] = S[k];
+  rec.pName = name; rec.updated = Date.now();
+  let where = 'on this device';
+  if (store.col) {
+    try { await store.col.doc(id).set(rec); where = 'to your Claude account'; saveLocal(localRifles().filter(r => r.id !== id)); }
+    catch { putLocal(id, rec); }
+  } else putLocal(id, rec);
+  S.prof = id; S.dirty = false;
+  $('profMsg').textContent = `Saved ${where}.`;
+  renderProfiles(); persist();
+}
+function putLocal(id, rec) { saveLocal([...localRifles().filter(r => r.id !== id), {id, ...rec}]); }
+let delArm = 0;
+async function delRifle() {
+  const id = S.prof;
+  if (!isMine(id)) return;
+  if (Date.now() - delArm > 4000) { delArm = Date.now(); $('delBtn').textContent = 'Tap again to delete'; return; }
+  delArm = 0;
+  saveLocal(localRifles().filter(r => r.id !== id));
+  if (store.col && store.db.some(r => r.id === id)) { try { await store.col.doc(id).delete(); } catch { $('profMsg').textContent = 'Couldn’t delete right now. Try again.'; return; } }
+  store.db = store.db.filter(r => r.id !== id);
+  S.prof = ''; S.dirty = true;
+  $('profMsg').textContent = 'Rifle deleted. Its numbers are still in the fields below.';
+  renderProfiles(); persist();
+}
+async function initAccount() {
+  const use = n => window.claude?.use ? Promise.resolve(window.claude.use(n)).catch(() => null) : Promise.resolve(null);
+  const [db, user] = await Promise.all([use('db'), use('user')]);
+  const id = user ? await Promise.resolve(user.id()).catch(() => null) : null;
+  if (!db || !id) return;
+  let col;
+  try { col = db.collection('data/users/' + id); } catch { return; }
+  store.col = col;
+  const timer = setTimeout(() => { if (!store.ready) $('profMsg').textContent = 'Your saved rifles can’t be reached yet. Ones saved on this phone are shown.'; }, 10000);
+  col.onSnapshot(snap => {
+    if (!snap.metadata.fromCache) { clearTimeout(timer); store.ready = true; }
+    store.db = snap.docs.filter(d => d.exists).map(d => ({id: d.id, ...d.data()}));
+    renderProfiles();
+  }, () => { clearTimeout(timer); store.col = null; });
+}
+
+/* ---------- state ---------- */
+let saveT = 0;
+const flush = () => { clearTimeout(saveT); try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch {} };
+function persist() {
+  clearTimeout(saveT);
+  saveT = setTimeout(flush, 150);
+}
+addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+let raf = 0;
+function changed() {
+  persist();
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(compute);
+}
+
+function bind() {
+  for (const id of Object.keys(NUM)) {
+    $(id).addEventListener('input', () => {
+      if (!readField(id)) return;
+      if (id === 'range') $('rangeS').value = Math.round(toDisp('rc', S.range));
+      if (PF.includes(id)) markDirty();
+      if (id !== 'trR' && id !== 'trE') changed(); else persist();
+    });
+  }
+  for (const id of [...SEL, ...CHK, 'pName']) {
+    $(id).addEventListener(id === 'pName' ? 'input' : 'change', () => {
+      readField(id);
+      if (PF.includes(id)) markDirty();
+      if (id === 'corOn') $('corF').hidden = !S.corOn;
+      if (id === 'turret') document.querySelectorAll('.uu').forEach(s => s.textContent = tur()[0]);
+      changed();
+    });
+  }
+  $('rangeS').addEventListener('input', e => { S.range = toCanon('rc', +e.target.value); showField('range'); changed(); });
+  document.querySelectorAll('[data-for]').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.for, q = NUM[id];
+    const v = Math.max(0, toDisp(q, +S[id] || 0) + +b.dataset.d);
+    const s = SNAP[id];
+    S[id] = toCanon(q, s ? Math.round(v / s) * s : Math.round(v * 10) / 10);
+    showField(id);
+    if (id === 'range') $('rangeS').value = Math.round(toDisp('rc', S.range));
+    changed();
+  }));
+  $('clock').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { S.clock = +b.dataset.c; changed(); } });
+  const setUnits = u => {
+    if (S.units === u) return;
+    S.units = u;
+    for (const id of Object.keys(SNAP)) {
+      const v = S[id];
+      if (v === '' || v == null) continue;
+      const s = id === 'cst' ? null : SNAP[id];
+      const d = toDisp('rc', +v);
+      S[id] = toCanon('rc', s ? Math.round(d / s) * s : d);
+    }
+    { const d = toDisp('rc', S.cst); S.cst = toCanon('rc', d < 15 ? Math.round(d) : d < 40 ? Math.round(d / 5) * 5 : Math.round(d / 25) * 25); }
+    showAll(); changed();
+  };
+  $('uImp').addEventListener('click', () => setUnits('imp'));
+  $('uMet').addEventListener('click', () => setUnits('met'));
+  $('prof').addEventListener('change', e => loadProfile(e.target.value));
+  $('saveBtn').addEventListener('click', () => saveRifle(false));
+  $('saveNewBtn').addEventListener('click', () => saveRifle(true));
+  $('delBtn').addEventListener('click', delRifle);
+  $('stdBtn').addEventListener('click', () => { Object.assign(S, {temp:59, press:29.92, ptype:'sl', alt:0, hum:0}); ['temp','press','ptype','alt','hum'].forEach(showField); changed(); });
+  $('copyBtn').addEventListener('click', copyCard);
+  $('trBtn').addEventListener('click', trueMv);
+  $('mini').addEventListener('click', () => window.scrollTo({top:0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
+  const miniIO = new IntersectionObserver(([en]) => $('mini').classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < 0));
+  miniIO.observe($('read'));
+  const chartRO = new ResizeObserver(() => { drawChart(); if (last) drawReticle(last.tgt); });
+  chartRO.observe($('chart'));
+  chartRO.observe($('ret'));
+}
+
+function start(d) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch {}
+  S = Object.assign({}, DEF, saved, d && d.S ? d.S : {});
+  buildClock();
+  bind();
+  showAll();
+  renderProfiles();
+  compute();
+  window.claude?.hot?.snapshot?.(() => ({S}));
+  initAccount();
+}
+const H = window.claude?.hot;
+if (H?.ready) H.ready(start); else start(H?.data ?? {});
+}
+</script>
+</body>
+</html>
