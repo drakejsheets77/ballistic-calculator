@@ -329,6 +329,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const PRESETS = [
+  {id:'sav110', yours:true, pName:'Savage 110 Core Hunter · 6.5 CM 143 gr ELD-X', mv:2600, bc:.315, model:'G7', wt:143, dia:.264, len:1.39, twist:8, tdir:'R', sh:2.0, zero:100, tsens:0, mvT:59, turret:'moa25',
+   note:'Whiskey4 on medium Vortex rings, Hornady 143 gr ELD-X. Velocity is estimated for the 20-inch barrel: chronograph it or true it below, then save.'},
   {id:'p65cm', pName:'6.5 Creedmoor · 140 gr ELD Match', mv:2710, bc:.326, model:'G7', wt:140, dia:.264, len:1.42, twist:8, tdir:'R', sh:1.9, zero:100, tsens:0, mvT:59, turret:'mil1'},
   {id:'p308', pName:'.308 Win · 175 gr Sierra MatchKing', mv:2600, bc:.243, model:'G7', wt:175, dia:.308, len:1.24, twist:10, tdir:'R', sh:1.75, zero:100, tsens:0, mvT:59, turret:'mil1'},
   {id:'p223', pName:'.223 Rem · 77 gr Sierra MatchKing', mv:2750, bc:.372, model:'G1', wt:77, dia:.224, len:.994, twist:8, tdir:'R', sh:2.6, zero:100, tsens:0, mvT:59, turret:'mil1'},
@@ -348,7 +350,9 @@ const SNAP = {range:5, cs:25, ce:50, trR:5};
 const TUR = {mil1:['mil',.1,1], mil05:['mil',.05,2], moa25:['MOA',.25,2], moa125:['MOA',.125,3], moa5:['MOA',.5,1]};
 const DEF = Object.assign({units:'imp', range:600, wind:10, clock:3, angle:0, tspd:0, tdirM:'R', dialm:'e', prof:'p65cm',
   temp:72, press:30.02, ptype:'sl', alt:1200, hum:40, spinOn:true, corOn:false, lat:40, az:0, cs:100, ce:1000, cst:100, trR:'', trE:''}, PRESETS[0]);
-delete DEF.id;
+delete DEF.id; delete DEF.yours; delete DEF.note;
+const COMMON = 'Common loads use typical published figures. Chronograph your own velocity.';
+const noteFor = id => { const r = PRESETS.find(x => x.id === id); return r ? r.note || COMMON : ''; };
 
 let S = {};
 let last = null;
@@ -722,7 +726,8 @@ function renderProfiles() {
   const mine = myRifles();
   const add = (parent, r) => { const o = document.createElement('option'); o.value = r.id; o.textContent = r.pName || 'Unnamed rifle'; parent.appendChild(o); };
   if (mine.length) { const g = document.createElement('optgroup'); g.label = 'My rifles'; mine.forEach(r => add(g, r)); sel.appendChild(g); }
-  const g2 = document.createElement('optgroup'); g2.label = 'Common loads'; PRESETS.forEach(r => add(g2, r)); sel.appendChild(g2);
+  const g1 = document.createElement('optgroup'); g1.label = 'Set up for you'; PRESETS.filter(r => r.yours).forEach(r => add(g1, r)); sel.appendChild(g1);
+  const g2 = document.createElement('optgroup'); g2.label = 'Common loads'; PRESETS.filter(r => !r.yours).forEach(r => add(g2, r)); sel.appendChild(g2);
   if (!mine.some(r => r.id === S.prof) && !PRESETS.some(r => r.id === S.prof)) {
     const o = document.createElement('option'); o.value = S.prof || ''; o.textContent = S.prof && !store.ready ? (S.pName || 'Saved rifle') : 'Custom (not saved)'; sel.prepend(o);
   }
@@ -740,7 +745,7 @@ function loadProfile(id) {
   for (const k of PF) if (r[k] !== undefined) S[k] = r[k];
   S.prof = id; S.dirty = false;
   for (const k of PF) showField(k);
-  $('profMsg').textContent = PRESETS.some(x => x.id === id) ? 'Common loads use typical published figures. Chronograph your own velocity.' : '';
+  $('profMsg').textContent = noteFor(id);
   renderProfiles(); changed();
 }
 function markDirty() { if (!S.dirty) { S.dirty = true; renderProfiles(); } }
@@ -868,10 +873,16 @@ function start(d) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch {}
   S = Object.assign({}, DEF, saved, d && d.S ? d.S : {});
+  if (!S.sav110) { // open once on the Savage profile; later choices stick
+    const r = PRESETS[0];
+    for (const k of PF) S[k] = r[k];
+    S.prof = r.id; S.dirty = false; S.sav110 = true;
+  }
   buildClock();
   bind();
   showAll();
   renderProfiles();
+  $('profMsg').textContent = noteFor(S.prof);
   compute();
   window.claude?.hot?.snapshot?.(() => ({S}));
   initAccount();
