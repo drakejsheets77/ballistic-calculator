@@ -7,6 +7,10 @@ A rifle ballistic calculator built for a phone. Set range, wind, shot angle and 
 - `index.html` – the whole app (layout, controls, chart, reticle, range card, saved rifles).
 - `solver.js` – the ballistics solver, plain JavaScript with no dependencies. Works in the browser (`window.Ballistics`) and in Node (`require('./solver.js')`).
 
+## IT Tools
+
+- [`IT Tools/techflex-toolkit/`](IT%20Tools/techflex-toolkit/) – a dark academia restyle of the TechFlex Toolkit page, separate from the calculator and under its own AGPL-3.0 licence.
+
 ## Running it
 
 Open `index.html` in a browser, served from any static host. It needs no build step. If GitHub Pages is turned on for this repository, the app is at the Pages URL.
