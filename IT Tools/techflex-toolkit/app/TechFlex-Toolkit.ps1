@@ -1,0 +1,7172 @@
+﻿# TechFlex-Toolkit.ps1
+# Production-ready IT Technician Toolkit (PowerShell 5.1+ / WPF Dark Mode / Bilingual HE-RTL & EN-LTR)
+
+param(
+    [switch]$SkipElevation,
+    [ValidatePattern('^[a-zA-Z\-]{0,8}$')]
+    [string]$InitialLanguage = '',
+    # Headless mode (#39): -Pro id[,id] [-ProArgs "Name=value;Name2=value"] [-DryRun] [-Json] runs Pro tools without the window.
+    [string]$Pro = '',
+    [string]$ProArgs = '',
+    [switch]$DryRun,
+    [switch]$Json,
+    [switch]$ProList
+)
+
+$ErrorActionPreference = 'Stop'
+
+# The portable EXE dot-sources modules\*.ps1 from disk. Allow that for this process only,
+# so a Restricted machine policy does not block sysinfo.ps1 (and the other modules) at startup.
+try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction SilentlyContinue } catch { }
+
+# Resolve AppRoot reliably for both .ps1 script and ps2exe compiled .exe
+function Get-TechFlexAppRoot {
+    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'languages'))) {
+        return $PSScriptRoot
+    }
+    try {
+        $exePath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $exeDir = Split-Path -Parent $exePath
+        if ($exeDir -and (Test-Path (Join-Path $exeDir 'languages'))) {
+            return $exeDir
+        }
+    }
+    catch { }
+    return [System.AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\', '/')
+}
+
+$script:AppRoot = Get-TechFlexAppRoot
+$script:ModulesDir = Join-Path $script:AppRoot 'modules'
+$script:LangDir = Join-Path $script:AppRoot 'languages'
+$script:OfflineAppsDir = Join-Path $script:AppRoot 'OfflineApps'
+$script:OfflineOfficeDir = Join-Path $script:AppRoot 'OfflineOffice'
+$script:OfflineIsoDir = Join-Path $script:AppRoot 'OfflineISOs'
+
+try {
+    if (-not (Test-Path -LiteralPath $script:OfflineAppsDir)) {
+        New-Item -ItemType Directory -Path $script:OfflineAppsDir -Force -ErrorAction Stop | Out-Null
+    }
+    $probeFile = Join-Path $script:OfflineAppsDir '.write_probe'
+    [System.IO.File]::WriteAllText($probeFile, 'ok')
+    Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue
+}
+catch {
+    $localFallback = Join-Path $env:LOCALAPPDATA 'TechFlex-Toolkit'
+    $script:OfflineAppsDir = Join-Path $localFallback 'OfflineApps'
+    $script:OfflineOfficeDir = Join-Path $localFallback 'OfflineOffice'
+    $script:OfflineIsoDir = Join-Path $localFallback 'OfflineISOs'
+    New-Item -ItemType Directory -Path $script:OfflineAppsDir -Force -ErrorAction SilentlyContinue | Out-Null
+}
+
+# Load modules
+. (Join-Path $script:ModulesDir 'sysinfo.ps1')
+. (Join-Path $script:ModulesDir 'network.ps1')
+. (Join-Path $script:ModulesDir 'apps.ps1')
+. (Join-Path $script:ModulesDir 'office.ps1')
+. (Join-Path $script:ModulesDir 'sysutils.ps1')
+. (Join-Path $script:ModulesDir 'diagnostics.ps1')
+. (Join-Path $script:ModulesDir 'ai_agent.ps1')
+. (Join-Path $script:ModulesDir 'autorepair.ps1')
+. (Join-Path $script:ModulesDir 'iso.ps1')
+. (Join-Path $script:ModulesDir 'debloat.ps1')
+. (Join-Path $script:ModulesDir 'drivers.ps1')
+. (Join-Path $script:ModulesDir 'security.ps1')
+. (Join-Path $script:ModulesDir 'backup.ps1')
+. (Join-Path $script:ModulesDir 'updates.ps1')
+. (Join-Path $script:ModulesDir 'cmdhub.ps1')
+. (Join-Path $script:ModulesDir 'remote.ps1')
+. (Join-Path $script:ModulesDir 'toolbox.ps1')
+. (Join-Path $script:ModulesDir 'netscan.ps1')
+. (Join-Path $script:ModulesDir 'piagent.ps1')
+. (Join-Path $script:ModulesDir 'pro.ps1')
+
+if ($Pro -or $ProList) {
+    if ($ProList) {
+        $list = @(Get-TfxProFeatures | Select-Object Id, Cat, Mode, Sensitive, Refs, En, He, @{ n = 'Params'; e = { $_.Params -join ',' } })
+        if ($Json) { $list | ConvertTo-Json -Depth 3 } else { $list | Format-Table Id, Cat, Mode, En -AutoSize | Out-String -Width 220 }
+        return
+    }
+    $h = @{}
+    foreach ($pair in ($ProArgs -split ';')) { if ($pair -match '^\s*([^=]+?)\s*=(.*)$') { $h[$Matches[1]] = $Matches[2] } }
+    $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $results = foreach ($id in ($Pro -split '[,; ]+' | Where-Object { $_ })) {
+        $f = Get-TfxProFeatures | Where-Object Id -eq $id | Select-Object -First 1
+        $warn = if ($f -and $f.Mode -eq 'change' -and -not $isAdm -and -not $DryRun) { 'WARNING: not running as administrator; this change may fail.' } else { '' }
+        $out = Invoke-TfxPro -Id $id -DryRun:$DryRun -Arguments $h
+        [PSCustomObject]@{ Id = $id; Mode = $(if ($f) { $f.Mode } else { 'unknown' }); Computer = $env:COMPUTERNAME; Time = (Get-Date).ToString('s'); DryRun = [bool]$DryRun; Output = ("$warn`r`n$out").Trim() }
+    }
+    if ($Json) { ConvertTo-Json @($results) -Depth 3 } else { foreach ($r in $results) { "===== $($r.Id)"; $r.Output } }
+    return
+}
+
+# Auto-elevate to Administrator unless -SkipElevation is passed
+if (-not $SkipElevation -and -not (Test-IsAdmin)) {
+    try {
+        $currentProc = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $isExe = $currentProc -notmatch 'powershell(\.exe)?$|pwsh(\.exe)?$'
+        if ($isExe) {
+            Start-Process -FilePath $currentProc -Verb RunAs
+        }
+        else {
+            $scriptFile = $MyInvocation.MyCommand.Path
+            if (-not $scriptFile) { $scriptFile = Join-Path $script:AppRoot 'TechFlex-Toolkit.ps1' }
+            $langArg = if ($InitialLanguage) { " -InitialLanguage $InitialLanguage" } else { '' }
+            Start-Process -FilePath $currentProc -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$scriptFile`"$langArg" -Verb RunAs
+        }
+        return
+    }
+    catch {
+        # User cancelled UAC prompt; continue in non-admin mode with warning
+    }
+}
+
+# Ensure STA apartment state for WPF
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
+    $currentProc = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $scriptFile = $MyInvocation.MyCommand.Path
+    if (-not $scriptFile) { $scriptFile = Join-Path $script:AppRoot 'TechFlex-Toolkit.ps1' }
+    $extra = if ($SkipElevation) { ' -SkipElevation' } else { '' }
+    $langArg = if ($InitialLanguage) { " -InitialLanguage $InitialLanguage" } else { '' }
+    Start-Process -FilePath $currentProc -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -File `"$scriptFile`"$extra$langArg"
+    return
+}
+
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName WindowsFormsIntegration
+Add-Type -AssemblyName System.Drawing
+
+function Get-LocalizationStrings {
+    # Any languages\<code>.json works (community packs, #129); keys it lacks fall back to English.
+    param([Parameter(Mandatory)][string]$Lang)
+    $path = Join-Path $script:LangDir "$Lang.json"
+    if (-not (Test-Path -LiteralPath $path)) { $path = Join-Path $script:LangDir 'en.json' }
+    $obj = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($Lang -ne 'en') {
+        $en = [System.IO.File]::ReadAllText((Join-Path $script:LangDir 'en.json'), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($p in $en.PSObject.Properties) { if ($null -eq $obj.PSObject.Properties[$p.Name]) { $obj | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value } }
+    }
+    if ($Lang -in @('he', 'ar', 'fa', 'ur')) {
+        foreach ($p in $obj.PSObject.Properties) { if ($p.Value -is [string]) { $p.Value = ConvertTo-TfxBidiSafe $p.Value } }
+    }
+    return $obj
+}
+
+function ConvertTo-TfxBidiSafe {
+    # WPF shows brackets in the wrong place in right-to-left text when they touch English,
+    # e.g. "סוכן Pi (AI)" became "(Pi (AI סוכן". Invisible LRM marks (U+200E) fix the order.
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text) -or $Text -notmatch '[()]') { return $Text }
+    $lrm = [char]0x200E
+    if ($Text -notmatch '[\u0590-\u05FF]') { return "$lrm$Text$lrm" }   # English-only text on a Hebrew screen
+    $sb = [System.Text.StringBuilder]::new()
+    $stack = [System.Collections.Generic.List[object]]::new()
+    $prev = [char]0
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $c = $Text[$i]
+        if ($c -eq '(') {
+            $stack.Add(@{ LatinBefore = ([string]$prev -match '[A-Za-z0-9}]'); Heb = $false })
+            [void]$sb.Append($c)
+            if ($i + 1 -lt $Text.Length -and './\-#+'.Contains([string]$Text[$i + 1])) { [void]$sb.Append($lrm) }
+        }
+        elseif ($c -eq ')' -and $stack.Count -gt 0) {
+            $top = $stack[$stack.Count - 1]; $stack.RemoveAt($stack.Count - 1)
+            if (-not $top.Heb -and $i -gt 0 -and '.:/\-'.Contains([string]$Text[$i - 1])) { [void]$sb.Append($lrm) }
+            [void]$sb.Append($c)
+            if ($top.LatinBefore -and -not $top.Heb) { [void]$sb.Append($lrm) }
+        }
+        else {
+            if ([string]$c -match '[\u0590-\u05FF]') { foreach ($e in $stack) { $e.Heb = $true } }
+            [void]$sb.Append($c)
+        }
+        if ($c -ne ' ') { $prev = $c }
+    }
+    return $sb.ToString()
+}
+
+# Color themes. Each one sets every brush the window uses, plus CardBg / PillBg for cards built in code.
+function Get-TfxThemes {
+    $t = [ordered]@{}
+    $t['Dark'] = @{ He = 'כהה'; En = 'Dark'; IsLight = $false; Colors = @{ BgSidebar = '#0A0B10'; BgPrimary = '#111319'; BgHeader = '#111319'; BgSurface = '#181B23'; BgSurfaceAlt = '#14161D'; BgSurfaceHover = '#20242F'; BgInput = '#0D0F14'; BgConsole = '#0A0B10'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#262A36'; BorderStrong = '#353A49'; AccentBrush = '#9D8CFF'; AccentStrong = '#6D5BF5'; AccentHoverBrush = '#9D8CFF'; AccentPressed = '#6D5BF5'; AccentSoft = '#2A9D8CFF'; AccentOnText = '#F5F3FF'; TextPrimary = '#ECEEF4'; TextMuted = '#8A90A2'; NavText = '#A9AEBD'; ScrollThumb = '#353A49'; CardBg = '#14161D'; PillBg = '#181B23'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Light'] = @{ He = 'בהיר'; En = 'Light'; IsLight = $true; Colors = @{ BgSidebar = '#ECEDF2'; BgPrimary = '#F8F8FB'; BgHeader = '#F8F8FB'; BgSurface = '#FFFFFF'; BgSurfaceAlt = '#F3F3F7'; BgSurfaceHover = '#EFEDFB'; BgInput = '#FFFFFF'; BgConsole = '#EFF0F6'; BgConsoleInner = '#FFFFFF'; BorderBrushSubtle = '#E1E2EA'; BorderStrong = '#C9CBD6'; AccentBrush = '#5B47E8'; AccentStrong = '#5B47E8'; AccentHoverBrush = '#4C38DB'; AccentPressed = '#3F2DC4'; AccentSoft = '#1F5B47E8'; AccentOnText = '#EDEAFF'; TextPrimary = '#1A1C24'; TextMuted = '#626879'; NavText = '#4A4F5E'; ScrollThumb = '#C9CBD6'; CardBg = '#FFFFFF'; PillBg = '#ECEDF2'; DangerBg = '#FEE2E2'; DangerFg = '#B91C1C'; DangerBorder = '#FCA5A5'; AlertCritBg = '#FEE2E2'; AlertCritFg = '#991B1B'; AlertWarnBg = '#FEF3C7'; AlertWarnFg = '#92400E'; AlertOkBg = '#DCFCE7'; AlertOkFg = '#166534' } }
+    $t['Midnight'] = @{ He = 'חצות (כחול)'; En = 'Midnight blue'; IsLight = $false; Colors = @{ BgSidebar = '#070B16'; BgPrimary = '#0B1222'; BgHeader = '#0B1222'; BgSurface = '#111A2E'; BgSurfaceAlt = '#0E1628'; BgSurfaceHover = '#18243D'; BgInput = '#080E1C'; BgConsole = '#070B16'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#1E2A44'; BorderStrong = '#2C3B5C'; AccentBrush = '#60A5FA'; AccentStrong = '#2563EB'; AccentHoverBrush = '#60A5FA'; AccentPressed = '#2563EB'; AccentSoft = '#2A60A5FA'; AccentOnText = '#F5F3FF'; TextPrimary = '#E6EDF8'; TextMuted = '#8796B0'; NavText = '#A6B3CA'; ScrollThumb = '#2C3B5C'; CardBg = '#0E1628'; PillBg = '#111A2E'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Nord'] = @{ He = 'נורד'; En = 'Nord'; IsLight = $false; Colors = @{ BgSidebar = '#242933'; BgPrimary = '#2E3440'; BgHeader = '#2E3440'; BgSurface = '#3B4252'; BgSurfaceAlt = '#353C4A'; BgSurfaceHover = '#434C5E'; BgInput = '#2A303C'; BgConsole = '#242933'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#434C5E'; BorderStrong = '#4C566A'; AccentBrush = '#88C0D0'; AccentStrong = '#5E81AC'; AccentHoverBrush = '#88C0D0'; AccentPressed = '#5E81AC'; AccentSoft = '#2A88C0D0'; AccentOnText = '#F5F3FF'; TextPrimary = '#ECEFF4'; TextMuted = '#9AA5B8'; NavText = '#C0C8D6'; ScrollThumb = '#4C566A'; CardBg = '#353C4A'; PillBg = '#3B4252'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Dracula'] = @{ He = 'דרקולה'; En = 'Dracula'; IsLight = $false; Colors = @{ BgSidebar = '#1E1F29'; BgPrimary = '#282A36'; BgHeader = '#282A36'; BgSurface = '#303241'; BgSurfaceAlt = '#2B2D3A'; BgSurfaceHover = '#3A3C4E'; BgInput = '#21222C'; BgConsole = '#1E1F29'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#3A3C4E'; BorderStrong = '#4D5066'; AccentBrush = '#FF79C6'; AccentStrong = '#BD93F9'; AccentHoverBrush = '#FF79C6'; AccentPressed = '#BD93F9'; AccentSoft = '#2AFF79C6'; AccentOnText = '#F5F3FF'; TextPrimary = '#F8F8F2'; TextMuted = '#9EA3C0'; NavText = '#C3C6DD'; ScrollThumb = '#4D5066'; CardBg = '#2B2D3A'; PillBg = '#303241'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Forest'] = @{ He = 'יער'; En = 'Forest'; IsLight = $false; Colors = @{ BgSidebar = '#08100C'; BgPrimary = '#0D1712'; BgHeader = '#0D1712'; BgSurface = '#13201A'; BgSurfaceAlt = '#101C16'; BgSurfaceHover = '#1B2C23'; BgInput = '#09120E'; BgConsole = '#08100C'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#1F3328'; BorderStrong = '#2D4A3A'; AccentBrush = '#4ADE80'; AccentStrong = '#16A34A'; AccentHoverBrush = '#4ADE80'; AccentPressed = '#16A34A'; AccentSoft = '#2A4ADE80'; AccentOnText = '#F5F3FF'; TextPrimary = '#E7F3EC'; TextMuted = '#86A394'; NavText = '#A9C2B4'; ScrollThumb = '#2D4A3A'; CardBg = '#101C16'; PillBg = '#13201A'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Ocean'] = @{ He = 'אוקיינוס'; En = 'Ocean'; IsLight = $false; Colors = @{ BgSidebar = '#061214'; BgPrimary = '#0A1A1D'; BgHeader = '#0A1A1D'; BgSurface = '#0F2428'; BgSurfaceAlt = '#0C1F22'; BgSurfaceHover = '#163236'; BgInput = '#071518'; BgConsole = '#061214'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#1A3A3F'; BorderStrong = '#285357'; AccentBrush = '#2DD4BF'; AccentStrong = '#0D9488'; AccentHoverBrush = '#2DD4BF'; AccentPressed = '#0D9488'; AccentSoft = '#2A2DD4BF'; AccentOnText = '#F5F3FF'; TextPrimary = '#E3F4F3'; TextMuted = '#7FA5A6'; NavText = '#A3C3C3'; ScrollThumb = '#285357'; CardBg = '#0C1F22'; PillBg = '#0F2428'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Sunset'] = @{ He = 'שקיעה'; En = 'Sunset'; IsLight = $false; Colors = @{ BgSidebar = '#140B07'; BgPrimary = '#1C110B'; BgHeader = '#1C110B'; BgSurface = '#261811'; BgSurfaceAlt = '#22150E'; BgSurfaceHover = '#33211A'; BgInput = '#170D08'; BgConsole = '#140B07'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#3A2619'; BorderStrong = '#523625'; AccentBrush = '#FB923C'; AccentStrong = '#EA580C'; AccentHoverBrush = '#FB923C'; AccentPressed = '#EA580C'; AccentSoft = '#2AFB923C'; AccentOnText = '#F5F3FF'; TextPrimary = '#F8ECE4'; TextMuted = '#B09584'; NavText = '#CDB4A4'; ScrollThumb = '#523625'; CardBg = '#22150E'; PillBg = '#261811'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Rose'] = @{ He = 'ורד'; En = 'Rose'; IsLight = $false; Colors = @{ BgSidebar = '#14080D'; BgPrimary = '#1C0D14'; BgHeader = '#1C0D14'; BgSurface = '#26121C'; BgSurfaceAlt = '#211019'; BgSurfaceHover = '#341927'; BgInput = '#180A11'; BgConsole = '#14080D'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#3A1B2A'; BorderStrong = '#532740'; AccentBrush = '#F472B6'; AccentStrong = '#DB2777'; AccentHoverBrush = '#F472B6'; AccentPressed = '#DB2777'; AccentSoft = '#2AF472B6'; AccentOnText = '#F5F3FF'; TextPrimary = '#F9E8F0'; TextMuted = '#B08699'; NavText = '#CFA9BB'; ScrollThumb = '#532740'; CardBg = '#211019'; PillBg = '#26121C'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    $t['Paper'] = @{ He = 'נייר (בהיר חם)'; En = 'Paper (warm light)'; IsLight = $true; Colors = @{ BgSidebar = '#EFE9DD'; BgPrimary = '#FBF7EF'; BgHeader = '#FBF7EF'; BgSurface = '#FFFDF8'; BgSurfaceAlt = '#F6F0E4'; BgSurfaceHover = '#F1E7D3'; BgInput = '#FFFDF8'; BgConsole = '#F3ECDC'; BgConsoleInner = '#FFFDF8'; BorderBrushSubtle = '#E3D9C6'; BorderStrong = '#CDBFA6'; AccentBrush = '#B45309'; AccentStrong = '#B45309'; AccentHoverBrush = '#9A4507'; AccentPressed = '#7C3906'; AccentSoft = '#1FB45309'; AccentOnText = '#FFFFFF'; TextPrimary = '#2B2418'; TextMuted = '#6E6352'; NavText = '#4F4536'; ScrollThumb = '#CDBFA6'; CardBg = '#FFFDF8'; PillBg = '#EFE9DD'; DangerBg = '#FEE2E2'; DangerFg = '#B91C1C'; DangerBorder = '#FCA5A5'; AlertCritBg = '#FEE2E2'; AlertCritFg = '#991B1B'; AlertWarnBg = '#FEF3C7'; AlertWarnFg = '#92400E'; AlertOkBg = '#DCFCE7'; AlertOkFg = '#166534' } }
+    $t['Mint'] = @{ He = 'מנטה (בהיר)'; En = 'Mint (light)'; IsLight = $true; Colors = @{ BgSidebar = '#E3F1EC'; BgPrimary = '#F5FBF8'; BgHeader = '#F5FBF8'; BgSurface = '#FFFFFF'; BgSurfaceAlt = '#EEF7F3'; BgSurfaceHover = '#DDF1E8'; BgInput = '#FFFFFF'; BgConsole = '#E7F3EE'; BgConsoleInner = '#FFFFFF'; BorderBrushSubtle = '#D4E7DF'; BorderStrong = '#B5D3C6'; AccentBrush = '#0F766E'; AccentStrong = '#0F766E'; AccentHoverBrush = '#0B5F58'; AccentPressed = '#094B46'; AccentSoft = '#1F0F766E'; AccentOnText = '#FFFFFF'; TextPrimary = '#14231E'; TextMuted = '#55706A'; NavText = '#3E5751'; ScrollThumb = '#B5D3C6'; CardBg = '#FFFFFF'; PillBg = '#E3F1EC'; DangerBg = '#FEE2E2'; DangerFg = '#B91C1C'; DangerBorder = '#FCA5A5'; AlertCritBg = '#FEE2E2'; AlertCritFg = '#991B1B'; AlertWarnBg = '#FEF3C7'; AlertWarnFg = '#92400E'; AlertOkBg = '#DCFCE7'; AlertOkFg = '#166534' } }
+    $t['Contrast'] = @{ He = 'ניגודיות גבוהה'; En = 'High contrast'; IsLight = $false; Colors = @{ BgSidebar = '#000000'; BgPrimary = '#000000'; BgHeader = '#000000'; BgSurface = '#0A0A0A'; BgSurfaceAlt = '#050505'; BgSurfaceHover = '#1A1A1A'; BgInput = '#000000'; BgConsole = '#000000'; BgConsoleInner = '#07080C'; BorderBrushSubtle = '#FFFFFF'; BorderStrong = '#FFFFFF'; AccentBrush = '#FFD400'; AccentStrong = '#FFD400'; AccentHoverBrush = '#FFD400'; AccentPressed = '#FFD400'; AccentSoft = '#40FFD400'; AccentOnText = '#000000'; TextPrimary = '#FFFFFF'; TextMuted = '#E0E0E0'; NavText = '#FFFFFF'; ScrollThumb = '#FFFFFF'; CardBg = '#050505'; PillBg = '#0A0A0A'; DangerBg = '#3A1518'; DangerFg = '#FCA5A5'; DangerBorder = '#6B2228'; AlertCritBg = '#450A0A'; AlertCritFg = '#FCA5A5'; AlertWarnBg = '#451A03'; AlertWarnFg = '#FDE68A'; AlertOkBg = '#052E16'; AlertOkFg = '#86EFAC' } }
+    return $t
+}
+
+function Get-TechFlexLanguages {
+    @(Get-ChildItem -LiteralPath $script:LangDir -Filter '*.json' | ForEach-Object { $_.BaseName } | Sort-Object { if ($_ -eq 'he') { 0 } elseif ($_ -eq 'en') { 1 } else { 2 } }, { $_ })
+}
+
+function Test-TechFlexRtl {
+    param([string]$Lang, $Strings)
+    if ($Strings -and $null -ne $Strings.PSObject.Properties['_rtl']) { return [bool]$Strings._rtl }
+    return $Lang -in 'he', 'ar', 'fa', 'ur', 'yi'
+}
+
+$script:MainWindowXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
+        x:Name="MainWin"
+        Title="TechFlex Toolkit"
+        Width="1300" Height="860"
+        MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgSidebar}"
+        Foreground="{DynamicResource TextPrimary}"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        TextOptions.TextFormattingMode="Display">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="46" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <!-- ===== Palette (dark defaults; $applyTheme swaps these at runtime) ===== -->
+        <SolidColorBrush x:Key="BgSidebar" Color="#0A0B10"/>
+        <SolidColorBrush x:Key="BgPrimary" Color="#111319"/>
+        <SolidColorBrush x:Key="BgHeader" Color="#111319"/>
+        <SolidColorBrush x:Key="BgSurface" Color="#181B23"/>
+        <SolidColorBrush x:Key="BgSurfaceAlt" Color="#14161D"/>
+        <SolidColorBrush x:Key="BgSurfaceHover" Color="#20242F"/>
+        <SolidColorBrush x:Key="BgInput" Color="#0D0F14"/>
+        <SolidColorBrush x:Key="BgConsole" Color="#0A0B10"/>
+        <SolidColorBrush x:Key="BgConsoleInner" Color="#07080C"/>
+        <SolidColorBrush x:Key="BorderBrushSubtle" Color="#262A36"/>
+        <SolidColorBrush x:Key="BorderStrong" Color="#353A49"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#9D8CFF"/>
+        <SolidColorBrush x:Key="AccentStrong" Color="#6D5BF5"/>
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#7F6EFF"/>
+        <SolidColorBrush x:Key="AccentPressed" Color="#5A48E0"/>
+        <SolidColorBrush x:Key="AccentSoft" Color="#2A9D8CFF"/>
+        <SolidColorBrush x:Key="AccentOnText" Color="#E9E5FF"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#ECEEF4"/>
+        <SolidColorBrush x:Key="TextMuted" Color="#8A90A2"/>
+        <SolidColorBrush x:Key="NavText" Color="#A9AEBD"/>
+        <SolidColorBrush x:Key="ScrollThumb" Color="#3A3F4E"/>
+        <SolidColorBrush x:Key="DangerBg" Color="#3A1518"/>
+        <SolidColorBrush x:Key="DangerFg" Color="#FCA5A5"/>
+        <SolidColorBrush x:Key="DangerBorder" Color="#6B2228"/>
+        <SolidColorBrush x:Key="AlertCritBg" Color="#450A0A"/>
+        <SolidColorBrush x:Key="AlertCritFg" Color="#FCA5A5"/>
+        <SolidColorBrush x:Key="AlertWarnBg" Color="#451A03"/>
+        <SolidColorBrush x:Key="AlertWarnFg" Color="#FDE68A"/>
+        <SolidColorBrush x:Key="AlertOkBg" Color="#052E16"/>
+        <SolidColorBrush x:Key="AlertOkFg" Color="#86EFAC"/>
+
+        <!-- ===== Buttons ===== -->
+        <Style x:Key="FluentButton" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource BgSurface}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource FluentButton}">
+            <Setter Property="Background" Value="{DynamicResource AccentStrong}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentStrong}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressed}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource FluentButton}">
+            <Setter Property="Background" Value="{DynamicResource DangerBg}"/>
+            <Setter Property="Foreground" Value="{DynamicResource DangerFg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource DangerBorder}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#DC2626"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#DC2626"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MiniIconButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Top-bar pill buttons (theme / language) -->
+        <Style x:Key="PillButton" TargetType="Button" BasedOn="{StaticResource FluentButton}">
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+
+        <!-- Window caption buttons -->
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CaptionCloseButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E5484D"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Sidebar navigation: Tag="active" marks the current page (set from code) -->
+        <Style x:Key="NavButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource NavText}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="Bar" Width="3" Height="18" CornerRadius="2" HorizontalAlignment="Left" Margin="0,0,0,0" Background="{DynamicResource AccentBrush}" Visibility="Collapsed"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="active">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                                <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Rows inside drop-down panels -->
+        <Style x:Key="MenuRowButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Segmented switch buttons: Tag="active" marks the selected one -->
+        <Style x:Key="SegButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource NavText}"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="active">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentStrong}"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="NavGroupHeader" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="Opacity" Value="0.75"/>
+        </Style>
+        <Style x:Key="NavIcon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Margin" Value="0,0,10,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Cards inside pages -->
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource BgSurface}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="14"/>
+        </Style>
+        <!-- Pages sit directly on the workspace sheet: no box around them -->
+        <Style x:Key="PageSurface" TargetType="Border">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="26,20,26,14"/>
+        </Style>
+        <Style x:Key="InfoChip" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource BgSurface}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="12,8,8,8"/>
+        </Style>
+
+        <!-- ===== Inputs ===== -->
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentStrong}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" SnapsToDevicePixels="True">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="PasswordBox">
+            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBox">
+            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Focusable="False" ClickMode="Press" Cursor="Hand"
+                                          Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="TBd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="32"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="1" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="{DynamicResource TextMuted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="TBd" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="TBd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="12,8,34,8" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                <Grid MinWidth="{TemplateBinding ActualWidth}" MaxHeight="300">
+                                    <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1" CornerRadius="10" Margin="0,6,0,0" Padding="4">
+                                        <ScrollViewer SnapsToDevicePixels="True">
+                                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" BorderThickness="1.5"
+                                    BorderBrush="{DynamicResource BorderStrong}" Background="{DynamicResource BgInput}" VerticalAlignment="Center">
+                                <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="#FFFFFF"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentStrong}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentStrong}"/>
+                                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- ===== Tables ===== -->
+        <Style TargetType="DataGrid">
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="SelectionUnit" Value="FullRow"/>
+            <Setter Property="FontSize" Value="12.5"/>
+        </Style>
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="{DynamicResource BgSurfaceAlt}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        </Style>
+        <Style TargetType="DataGridCell">
+            <Setter Property="FlowDirection" Value="LeftToRight"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DataGridCell">
+                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- ===== Slim scrollbars ===== -->
+        <Style x:Key="ScrollThumbStyle" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="T" Background="{DynamicResource ScrollThumb}" CornerRadius="4"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="T" Property="Background" Value="{DynamicResource TextMuted}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent" Margin="2">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource ScrollThumbStyle}" MinHeight="28"/>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="Height" Value="10"/>
+                    <Setter Property="MinHeight" Value="10"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="Transparent" Margin="2">
+                                    <Track x:Name="PART_Track" IsDirectionReversed="False">
+                                        <Track.Thumb>
+                                            <Thumb Style="{StaticResource ScrollThumbStyle}" MinWidth="28"/>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="ToolTip">
+            <Setter Property="Background" Value="{DynamicResource BgSurface}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </Window.Resources>
+
+    <Border x:Name="OuterHost" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1" FlowDirection="LeftToRight">
+    <Grid x:Name="RootGrid" Background="{DynamicResource BgSidebar}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="250"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ===== SIDEBAR (full height) ===== -->
+        <Grid Grid.Column="0" Margin="14,0,10,14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Brand (also the window drag area) -->
+            <Grid Grid.Row="0" Margin="4,14,0,18">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="40" Height="40" CornerRadius="11" ClipToBounds="True" Background="{DynamicResource AccentStrong}" VerticalAlignment="Top">
+                    <Image x:Name="ImgHeaderLogo" Stretch="UniformToFill"/>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="TxtAppTitle" Text="TechFlex Toolkit" FontSize="15.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                        <Border Background="{DynamicResource AccentSoft}" CornerRadius="6" Padding="6,1" Margin="7,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtVersionBadge" Text="v1.6" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtAppSubtitle" Text="IT Technician &amp; System Deployment Suite" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="0,0,4,0">
+                    <TextBlock x:Name="TxtNavGrpMain" Text="MAIN" Style="{StaticResource NavGroupHeader}" Margin="10,0,0,6"/>
+                    <Button x:Name="NavBtnNetwork" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE774;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavNetwork" Text="Dashboard &amp; Network" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <!-- Deep Diagnostics (BSOD) page: removed from the menu in v1.11.0 (Pi Agent runs the checks now). -->
+                    <Button x:Name="NavBtnDiagnostics" Style="{StaticResource NavButton}" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9D9;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavDiagnostics" Text="Deep Diagnostics (BSOD)" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnRemote" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8AF;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavRemote" Text="Remote Support" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnToolbox" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE90F;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavToolbox" Text="Pro Toolbox" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnPiAgent" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE99A;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavPiAgent" Text="Pi Agent (AI)" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnPro" Style="{StaticResource NavButton}" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE721;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavPro" Text="Pro Tools" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="TxtNavGrpDeploy" Text="INSTALL &amp; DEPLOY" Style="{StaticResource NavGroupHeader}" Margin="10,16,0,6"/>
+                    <Button x:Name="NavBtnSoftware" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE71D;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavSoftware" Text="Software &amp; Store" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnOffice" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8A5;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavOffice" Text="Microsoft Office" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnIso" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE958;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavIso" Text="Windows ISO &amp; USB" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnOffline" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8B7;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavOffline" Text="Offline Repository" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="TxtNavGrpMaint" Text="MAINTENANCE" Style="{StaticResource NavGroupHeader}" Margin="10,16,0,6"/>
+                    <Button x:Name="NavBtnSysTools" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE713;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavSysTools" Text="System Tools" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnDrivers" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE7F4;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavDrivers" Text="Drivers &amp; Hardware" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnSecurity" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72E;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavSecurity" Text="Security &amp; Startup" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnBackup" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE74E;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavBackup" Text="Backup &amp; Migration" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavBtnCmdHub" Style="{StaticResource NavButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE756;" Style="{StaticResource NavIcon}"/>
+                            <TextBlock x:Name="TxtNavCmdHub" Text="CMD &amp; PowerShell Hub" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border Grid.Row="2" CornerRadius="12" ClipToBounds="True" Height="54" Margin="0,10,0,0">
+                <Grid>
+                    <Image x:Name="ImgSidebarAccent" Stretch="UniformToFill" Opacity="0.55"/>
+                    <Border Background="#99000000"/>
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock Text="TechFlex Suite" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="TxtSidebarFooter" Text="150+ Tools | AnyDesk + AI" FontSize="10.5" Foreground="#D6D0FF" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- ===== MAIN COLUMN ===== -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="46"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Title bar: breadcrumb + status + window buttons (WindowChrome caption area) -->
+            <Grid Grid.Row="0" Margin="6,0,6,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
+                    <TextBlock x:Name="TxtPageGroup" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtPageSep" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="9" Foreground="{DynamicResource TextMuted}" Margin="8,1,8,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtPageTitle" Text="" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="BadgeAdmin" Background="Transparent" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="13" Padding="10,4" Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE7EF;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtAdminBadge" Text="Administrator" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="BadgeNetwork" Background="#064E3B" BorderBrush="#22C55E" BorderThickness="1" CornerRadius="13" Padding="10,4" Margin="0,0,10,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="DotNetwork" Width="7" Height="7" Fill="#22C55E" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtNetworkBadge" Text="ONLINE" FontSize="11.5" FontWeight="SemiBold" Foreground="#DCFCE7" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Button x:Name="BtnModeToggle" Style="{StaticResource PillButton}" Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE945;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtModeToggle" Text="Standard" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="BtnThemeToggle" Style="{StaticResource PillButton}" Margin="0,0,6,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="IconThemeToggle" Text="&#xE706;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtThemeToggle" Text="Light" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="BtnLangToggle" Style="{StaticResource PillButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE775;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtLangToggle" Text="HE / EN" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                    <Button x:Name="BtnWinMin" Style="{StaticResource CaptionButton}" Content="&#xE921;"/>
+                    <Button x:Name="BtnWinMax" Style="{StaticResource CaptionButton}" Content="&#xE922;"/>
+                    <Button x:Name="BtnWinClose" Style="{StaticResource CaptionCloseButton}" Content="&#xE8BB;"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Workspace sheet -->
+            <Border Grid.Row="1" Background="{DynamicResource BgPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1,1,0,0" CornerRadius="16,0,0,0">
+            <Grid x:Name="SheetGrid">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition x:Name="ConsoleRow" Height="250"/>
+                </Grid.RowDefinitions>
+
+                <!-- This PC at a glance -->
+                <UniformGrid x:Name="InfoCardsRow" Grid.Row="0" Columns="4" Margin="18,16,18,0">
+                    <Border Style="{StaticResource InfoChip}" Margin="0,0,6,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="32" Height="32" CornerRadius="9" Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE7F8;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblComputerName" Text="Computer Name" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                <TextBlock x:Name="ValComputerName" FlowDirection="LeftToRight" Text="..." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" HorizontalAlignment="Left"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnCopyComputerName" Style="{StaticResource MiniIconButton}" Content="&#xE8C8;" ToolTip="Copy"/>
+                                <Button x:Name="BtnRefreshAll1" Style="{StaticResource MiniIconButton}" Content="&#xE72C;" ToolTip="Refresh"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource InfoChip}" Margin="3,0,3,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="32" Height="32" CornerRadius="9" Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE968;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblIPv4" Text="IPv4 Address" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                <TextBlock x:Name="ValIPv4" FlowDirection="LeftToRight" Text="..." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" HorizontalAlignment="Left"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnCopyIPv4" Style="{StaticResource MiniIconButton}" Content="&#xE8C8;" ToolTip="Copy"/>
+                                <Button x:Name="BtnRefreshAll2" Style="{StaticResource MiniIconButton}" Content="&#xE72C;" ToolTip="Refresh"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource InfoChip}" Margin="3,0,3,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="32" Height="32" CornerRadius="9" Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE839;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblMAC" Text="MAC Address" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                <TextBlock x:Name="ValMAC" FlowDirection="LeftToRight" Text="..." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" HorizontalAlignment="Left"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnCopyMAC" Style="{StaticResource MiniIconButton}" Content="&#xE8C8;" ToolTip="Copy"/>
+                                <Button x:Name="BtnRefreshAll3" Style="{StaticResource MiniIconButton}" Content="&#xE72C;" ToolTip="Refresh"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource InfoChip}" Margin="6,0,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="32" Height="32" CornerRadius="9" Background="{DynamicResource AccentSoft}" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE770;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblWindows" Text="Windows Version" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                <TextBlock x:Name="ValWindows" FlowDirection="LeftToRight" Text="..." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" HorizontalAlignment="Left"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnCopyWindows" Style="{StaticResource MiniIconButton}" Content="&#xE8C8;" ToolTip="Copy"/>
+                                <Button x:Name="BtnRefreshAll4" Style="{StaticResource MiniIconButton}" Content="&#xE72C;" ToolTip="Refresh"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </UniformGrid>
+
+                <!-- CONTENT PAGES -->
+                <Grid Grid.Row="1" TextElement.Foreground="{DynamicResource TextPrimary}">
+                <!-- PAGE 0: NETWORK -->
+                <Border x:Name="PageNetwork" Style="{StaticResource PageSurface}" Visibility="Visible">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                                <TextBlock x:Name="TxtNetHeader" Text="Network Repair &amp; Diagnostics" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtNetSubheader" Text="Quickly reset network stack..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+                            </StackPanel>
+
+                            <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,14">
+                                <Button x:Name="BtnNetRelease" Style="{StaticResource FluentButton}" Margin="0,0,8,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetReleaseIP" Text="Release IP" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetReleaseIPDesc" Text="ipconfig /release" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnNetRenew" Style="{StaticResource FluentButton}" Margin="4,0,4,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetRenewIP" Text="Renew IP" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetRenewIPDesc" Text="ipconfig /renew" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnNetFlush" Style="{StaticResource FluentButton}" Margin="8,0,0,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetFlushDNS" Text="Flush DNS" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetFlushDNSDesc" Text="ipconfig /flushdns" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnNetFullReset" Style="{StaticResource AccentButton}" Margin="0,0,8,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetFullReset" Text="Full Network Reset" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetFullResetDesc" Text="Release + Renew + Flush + Winsock" FontSize="11" Foreground="{DynamicResource AccentOnText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnNetPing" Style="{StaticResource FluentButton}" Margin="4,0,4,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetPingTest" Text="Quick Ping Test" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetPingTestDesc" Text="8.8.8.8, 1.1.1.1, Gateway" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnNetAdapters" Style="{StaticResource FluentButton}" Margin="8,0,0,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtNetOpenAdapters" Text="Network Connections" FontWeight="Bold" FontSize="13.5"/>
+                                        <TextBlock x:Name="TxtNetOpenAdaptersDesc" Text="ncpa.cpl" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                            </UniformGrid>
+
+                            <TextBlock x:Name="TxtNetAdaptersTitle" Grid.Row="2" Text="Active Network Adapters" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,4,0,6"/>
+                            <DataGrid x:Name="GridAdapters" Grid.Row="3" AutoGenerateColumns="True" IsReadOnly="True"
+                                      Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                      BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                      HeadersVisibility="Column" ColumnHeaderHeight="32" RowHeight="28"/>
+                        </Grid>
+                </Border>
+
+                <!-- PAGE 1: SOFTWARE & STORE -->
+                <Border x:Name="PageSoftware" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtAppsHeader" Text="Software &amp; Microsoft Store" FontSize="23" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TxtAppsSubheader" Text="Hybrid engine..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- winstall.app inside TechFlex: the site's catalog with icons, categories, app pages and community packs -->
+                            <Grid x:Name="AppsWinstallPane" Grid.Row="1" Grid.RowSpan="2">
+                                <Grid.Resources>
+                                    <sys:Double x:Key="WsCardW">268</sys:Double>
+                                    <Style x:Key="WsCardItem" TargetType="ListBoxItem">
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <ContentPresenter/>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                    <Style x:Key="WsCardBorder" TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource BgSurface}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSubtle}"/>
+                                        <Setter Property="BorderThickness" Value="1"/>
+                                        <Setter Property="CornerRadius" Value="12"/>
+                                        <Setter Property="Cursor" Value="Hand"/>
+                                        <Style.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                <Setter Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                    <Style x:Key="WsNavItem" TargetType="ListBoxItem">
+                                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                        <Setter Property="Cursor" Value="Hand"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource NavText}"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="10,7" Margin="0,0,0,2">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                    <!-- App card, like the tiles on winstall.app: icon, name, publisher, description, add button -->
+                                    <DataTemplate x:Key="WsAppCard">
+                                        <Border Style="{StaticResource WsCardBorder}" Width="{DynamicResource WsCardW}" Height="98" Margin="0,0,10,10" Padding="12,10,8,10">
+                                            <Grid FlowDirection="{Binding CardDir, FallbackValue=LeftToRight}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="44"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid Width="42" Height="42" VerticalAlignment="Top">
+                                                    <Border CornerRadius="10" Background="{DynamicResource AccentSoft}" Visibility="{Binding LetterVis}">
+                                                        <TextBlock Text="{Binding Letter}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold" FontSize="18" Foreground="{DynamicResource AccentBrush}"/>
+                                                    </Border>
+                                                    <Image Source="{Binding IconUrl}" Width="42" Height="42" FlowDirection="LeftToRight" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Grid>
+                                                <StackPanel Grid.Column="1" Margin="11,0,4,0">
+                                                    <TextBlock Text="{Binding Name}" FlowDirection="LeftToRight" HorizontalAlignment="Left" FontWeight="SemiBold" FontSize="13.5" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding Publisher}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                                                    <TextBlock Text="{Binding Desc}" FontSize="11.5" Foreground="{DynamicResource NavText}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="31" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                                <Button Grid.Column="2" Tag="add" Style="{StaticResource MiniIconButton}" Content="{Binding AddGlyph}" FontSize="14" Padding="8,6" VerticalAlignment="Top"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                    <!-- Community pack card: name, description, the first app icons and the app count -->
+                                    <DataTemplate x:Key="WsPackCard">
+                                        <Border Style="{StaticResource WsCardBorder}" Width="{DynamicResource WsCardW}" Height="146" Margin="0,0,10,10" Padding="14,12">
+                                            <Grid FlowDirection="LeftToRight">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="*"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Row="1" Text="{Binding Desc}" FontSize="11.5" Foreground="{DynamicResource NavText}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Margin="0,4,0,6"/>
+                                                <Grid Grid.Row="2">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <ItemsControl ItemsSource="{Binding Icons}" HorizontalAlignment="Left" ClipToBounds="True">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal"/>
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Image Source="{Binding}" Width="24" Height="24" Margin="0,0,6,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <Border Grid.Column="1" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" Background="{DynamicResource AccentSoft}" CornerRadius="8" Padding="8,2">
+                                                        <TextBlock Text="{Binding CountText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                                                    </Border>
+                                                </Grid>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </Grid.Resources>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="190"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="280"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Search row -->
+                                <Grid Grid.Row="0" Grid.ColumnSpan="3" Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid>
+                                        <TextBox x:Name="TxtWsSearch" Height="38" Padding="30,0,10,0" VerticalContentAlignment="Center" FontSize="13.5"/>
+                                        <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False"/>
+                                        <TextBlock x:Name="TxtWsSearchHint" Text="Search 17,000+ apps..." Foreground="{DynamicResource TextMuted}" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="38,0,0,0" IsHitTestVisible="False"/>
+                                    </Grid>
+                                    <Button x:Name="BtnWsSearch" Grid.Column="1" Style="{StaticResource AccentButton}" Padding="16,7" Margin="8,0,0,0">
+                                        <TextBlock x:Name="TxtWsSearchBtn" Text="Search"/>
+                                    </Button>
+                                    <Button x:Name="BtnWsStore" Grid.Column="2" Style="{StaticResource FluentButton}" Content="Search Microsoft Store too" Padding="12,7" Margin="8,0,0,0"/>
+                                    <Button x:Name="BtnWsUpgradeAll" Grid.Column="3" Style="{StaticResource FluentButton}" Content="Update all installed apps" Padding="12,7" Margin="8,0,0,0"/>
+                                </Grid>
+
+                                <!-- Left: sections and categories, like the winstall.app menu -->
+                                <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource CardBorder}" Padding="6,8" Margin="0,0,12,0">
+                                    <ListBox x:Name="LstWsNav" Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource WsNavItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="14" Width="20" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding Label}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </Border>
+
+                                <!-- Middle: app / pack cards, or the page of one app or pack -->
+                                <Grid x:Name="WsMiddle" Grid.Row="1" Grid.Column="1" Margin="0,0,12,0">
+                                    <Grid x:Name="WsBrowse">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <StackPanel Margin="2,0,0,10">
+                                            <TextBlock x:Name="TxtWsTitle" Text="All apps" FontSize="18" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="TxtWsStatus" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <ListBox x:Name="LstWsApps" Grid.Row="1" Background="Transparent" BorderThickness="0" ItemTemplate="{StaticResource WsAppCard}" ItemContainerStyle="{StaticResource WsCardItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                            <ListBox.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel/>
+                                                </ItemsPanelTemplate>
+                                            </ListBox.ItemsPanel>
+                                        </ListBox>
+                                        <ListBox x:Name="LstWsPacks" Grid.Row="1" Visibility="Collapsed" Background="Transparent" BorderThickness="0" ItemTemplate="{StaticResource WsPackCard}" ItemContainerStyle="{StaticResource WsCardItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                            <ListBox.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel/>
+                                                </ItemsPanelTemplate>
+                                            </ListBox.ItemsPanel>
+                                        </ListBox>
+                                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
+                                            <Button x:Name="BtnWsMore" Style="{StaticResource FluentButton}" Padding="18,7" Visibility="Collapsed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtWsMore" Text="Load more" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- One app's page -->
+                                    <Grid x:Name="WsAppView" Visibility="Collapsed">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Button x:Name="BtnWsBack" Style="{StaticResource FluentButton}" Padding="12,6" HorizontalAlignment="Left" Margin="0,0,0,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="GlyphWsBack" Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="TxtWsBack" Text="Back" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel>
+                                                <Border Style="{StaticResource CardBorder}" Padding="18">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Width="76" Height="76" VerticalAlignment="Top" FlowDirection="LeftToRight">
+                                                            <Border x:Name="WsDetLetterBox" CornerRadius="16" Background="{DynamicResource AccentSoft}">
+                                                                <TextBlock x:Name="TxtWsDetLetter" Text="" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold" FontSize="32" Foreground="{DynamicResource AccentBrush}"/>
+                                                            </Border>
+                                                            <Image x:Name="ImgWsDetIcon" Width="76" Height="76" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Grid>
+                                                        <StackPanel Grid.Column="1" Margin="18,0,0,0">
+                                                            <TextBlock x:Name="TxtWsDetName" Text="" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                                                            <TextBlock x:Name="TxtWsDetPublisher" Text="" FontSize="13" Foreground="{DynamicResource TextMuted}" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,2,0,0"/>
+                                                            <TextBlock x:Name="TxtWsDetDesc" Text="" FontSize="13" TextWrapping="Wrap" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                                                            <WrapPanel Margin="0,14,0,0">
+                                                                <Button x:Name="BtnWsDetAdd" Style="{StaticResource AccentButton}" Padding="14,8" Margin="0,0,8,8">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock x:Name="GlyphWsDetAdd" Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                                        <TextBlock x:Name="TxtWsDetAdd" Text="Add to my pack" VerticalAlignment="Center"/>
+                                                                    </StackPanel>
+                                                                </Button>
+                                                                <Button x:Name="BtnWsDetInstall" Style="{StaticResource FluentButton}" Content="Install now" Padding="14,8" Margin="0,0,8,8"/>
+                                                                <Button x:Name="BtnWsDetHome" Style="{StaticResource FluentButton}" Content="Website" Padding="14,8" Margin="0,0,8,8"/>
+                                                                <Button x:Name="BtnWsDetSite" Style="{StaticResource FluentButton}" Content="Open on winstall.app" Padding="14,8" Margin="0,0,8,8"/>
+                                                            </WrapPanel>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                                <Border Style="{StaticResource CardBorder}" Padding="18" Margin="0,12,0,0">
+                                                    <StackPanel>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock x:Name="TxtWsDetVersionLbl" Text="Version" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                                            <ComboBox x:Name="CmbWsDetVersion" Grid.Column="1" Width="220" HorizontalAlignment="Left" Height="32" FlowDirection="LeftToRight"/>
+                                                        </Grid>
+                                                        <TextBlock x:Name="TxtWsDetCmdLbl" Text="Install command" FontWeight="SemiBold" Margin="0,14,0,6"/>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBox x:Name="TxtWsDetCmd" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Padding="8,6" TextWrapping="Wrap" FlowDirection="LeftToRight"/>
+                                                            <Button x:Name="BtnWsDetCopy" Grid.Column="1" Style="{StaticResource FluentButton}" Content="Copy" Padding="12,6" Margin="8,0,0,0" VerticalAlignment="Top"/>
+                                                        </Grid>
+                                                        <Grid Margin="0,16,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="150"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Grid.RowDefinitions>
+                                                                <RowDefinition Height="Auto"/>
+                                                                <RowDefinition Height="Auto"/>
+                                                                <RowDefinition Height="Auto"/>
+                                                                <RowDefinition Height="Auto"/>
+                                                            </Grid.RowDefinitions>
+                                                            <TextBlock x:Name="TxtWsDetIdLbl" Text="Package ID" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetId" Grid.Column="1" Text="" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetLicenseLbl" Grid.Row="1" Text="License" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetLicense" Grid.Row="1" Grid.Column="1" Text="" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetMinOsLbl" Grid.Row="2" Text="Minimum Windows" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetMinOs" Grid.Row="2" Grid.Column="1" Text="" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,0,0,6"/>
+                                                            <TextBlock x:Name="TxtWsDetTagsLbl" Grid.Row="3" Text="Tags" Foreground="{DynamicResource TextMuted}"/>
+                                                            <ItemsControl x:Name="LstWsDetTags" Grid.Row="3" Grid.Column="1" FlowDirection="LeftToRight">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <WrapPanel/>
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Background="{DynamicResource BgSurfaceHover}" CornerRadius="9" Padding="9,3" Margin="0,0,6,6">
+                                                                            <TextBlock Text="{Binding}" FontSize="11.5" Foreground="{DynamicResource NavText}"/>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </Grid>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border x:Name="WsDetAboutCard" Style="{StaticResource CardBorder}" Padding="18" Margin="0,12,0,0">
+                                                    <StackPanel>
+                                                        <TextBlock x:Name="TxtWsDetAboutLbl" Text="About" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                                        <TextBlock x:Name="TxtWsDetAbout" Text="" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource NavText}" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Grid>
+
+                                    <!-- One community pack's page -->
+                                    <Grid x:Name="WsPackView" Visibility="Collapsed">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Button x:Name="BtnWsPackBack" Style="{StaticResource FluentButton}" Padding="12,6" HorizontalAlignment="Left" Margin="0,0,0,10">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="GlyphWsPackBack" Text="&#xE72B;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="TxtWsPackBack" Text="Back" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="18" Margin="0,0,0,12">
+                                            <StackPanel>
+                                                <TextBlock x:Name="TxtWsPvName" Text="" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                                                <TextBlock x:Name="TxtWsPvDesc" Text="" FontSize="13" Foreground="{DynamicResource NavText}" TextWrapping="Wrap" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,6,0,0"/>
+                                                <TextBlock x:Name="TxtWsPvCount" Text="" FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0"/>
+                                                <WrapPanel Margin="0,12,0,0">
+                                                    <Button x:Name="BtnWsPvAddAll" Style="{StaticResource AccentButton}" Padding="14,8" Margin="0,0,8,0">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                            <TextBlock x:Name="TxtWsPvAddAll" Text="Add all to my pack" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button x:Name="BtnWsPvInstall" Style="{StaticResource FluentButton}" Content="Install this pack now" Padding="14,8" Margin="0,0,8,0"/>
+                                                    <Button x:Name="BtnWsPvSite" Style="{StaticResource FluentButton}" Content="Open on winstall.app" Padding="14,8"/>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+                                        <ListBox x:Name="LstWsPackApps" Grid.Row="2" Background="Transparent" BorderThickness="0" ItemTemplate="{StaticResource WsAppCard}" ItemContainerStyle="{StaticResource WsCardItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                            <ListBox.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel/>
+                                                </ItemsPanelTemplate>
+                                            </ListBox.ItemsPanel>
+                                        </ListBox>
+                                    </Grid>
+                                </Grid>
+
+                                <!-- Right: my pack -->
+                                <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource CardBorder}" Padding="14">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <StackPanel Margin="0,0,0,10">
+                                            <TextBlock x:Name="TxtWsPackTitle" Text="My pack (0)" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="TxtWsPackHint" Text="" FontSize="12" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                        <ListBox x:Name="LstWsPack" Grid.Row="1" Background="Transparent" BorderThickness="0" SelectionMode="Extended" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,3" FlowDirection="LeftToRight">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="30"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid Width="26" Height="26" VerticalAlignment="Center">
+                                                            <Border CornerRadius="6" Background="{DynamicResource AccentSoft}" Visibility="{Binding LetterVis}">
+                                                                <TextBlock Text="{Binding Letter}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource AccentBrush}"/>
+                                                            </Border>
+                                                            <Image Source="{Binding IconUrl}" Width="26" Height="26" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Grid>
+                                                        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding SubLine}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                        <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                <Button x:Name="BtnWsRemove" Style="{StaticResource FluentButton}" Content="Remove" Padding="10,6" Margin="0,0,6,0"/>
+                                                <Button x:Name="BtnWsClear" Style="{StaticResource FluentButton}" Content="Clear" Padding="10,6" Margin="0,0,6,0"/>
+                                                <Button x:Name="BtnWsImport" Style="{StaticResource FluentButton}" Content="Import" Padding="10,6"/>
+                                            </StackPanel>
+                                            <Button x:Name="BtnWsInstallPack" Style="{StaticResource AccentButton}" Padding="12,9" HorizontalAlignment="Stretch" Margin="0,0,0,8">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtWsInstallPack" Text="Install the whole pack" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button x:Name="BtnWsExport" Style="{StaticResource FluentButton}" Content="Save as script" Padding="10,6" Margin="0,0,6,0"/>
+                                                <Button x:Name="BtnWsCopyCmd" Style="{StaticResource FluentButton}" Content="Copy command" Padding="10,6"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </Grid>
+
+                            <StackPanel x:Name="AppsCatalogTop" Grid.Row="1" Margin="0,0,0,10" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <Button x:Name="BtnAppsSelectAll" Style="{StaticResource FluentButton}" Content="Select All" Margin="0,0,6,0" Padding="10,6"/>
+                                    <Button x:Name="BtnAppsTechPack" Style="{StaticResource FluentButton}" Content="Select Tech Pack" Margin="0,0,6,0" Padding="10,6"/>
+                                    <Button x:Name="BtnAppsClearAll" Style="{StaticResource FluentButton}" Content="Clear Selection" Margin="0,0,6,0" Padding="10,6"/>
+                                    <Button x:Name="BtnAppsInstall" Style="{StaticResource AccentButton}" Content="Install Selected" Margin="0,0,6,0" Padding="10,6"/>
+                                    <Button x:Name="BtnAppsBulkUninstall" Style="{StaticResource FluentButton}" Content="Bulk uninstall…" Margin="0,0,6,0" Padding="10,6"/>
+                                    <Button x:Name="BtnAppsDownloadOffline" Style="{StaticResource FluentButton}" Content="Download for Offline" Margin="0,0,10,0" Padding="10,6"/>
+                                    <TextBox x:Name="TxtAppsSearch" Width="150" Height="28" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,4" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock x:Name="TxtAppsSelectedCount" Text="Selected: 0" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnAppsWinstallOpen" Style="{StaticResource FluentButton}" Content="Browse winstall.app" Padding="10,5" FontSize="12" Margin="0,0,6,0"/>
+                                    <Button x:Name="BtnAppsWinstallImport" Style="{StaticResource FluentButton}" Content="Run winstall Cmd/JSON" Padding="10,5" FontSize="12" Margin="0,0,6,0"/>
+                                    <Button x:Name="BtnAppsWinstallExport" Style="{StaticResource FluentButton}" Content="Export winstall .ps1" Padding="10,5" FontSize="12"/>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <ScrollViewer x:Name="AppsCatalogScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock x:Name="TxtAppsSysinternalsGroup" Text="Sysinternals &amp; BSOD Forensics" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelSysinternalsApps" Margin="0,0,0,14"/>
+                                    <TextBlock x:Name="TxtAppsHardwareGroup" Text="Hardware, SMART &amp; Stress Testing" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelHardwareApps" Margin="0,0,0,14"/>
+                                    <TextBlock x:Name="TxtAppsNetBootGroup" Text="Network, Remote &amp; Boot USB" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelNetBootApps" Margin="0,0,0,14"/>
+                                    <TextBlock x:Name="TxtAppsGitHubGroup" Text="GitHub Open-Source IT Suite" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelGitHubApps" Margin="0,0,0,14"/>
+                                    <TextBlock x:Name="TxtAppsStoreGroup" Text="Microsoft Store Apps" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelStoreApps" Margin="0,0,0,14"/>
+                                    <TextBlock x:Name="TxtAppsFreewareGroup" Text="Essential Freeware &amp; Cleanup" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                    <WrapPanel x:Name="PanelFreewareApps"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                </Border>
+
+                <!-- PAGE 2: MICROSOFT OFFICE -->
+                <Border x:Name="PageOffice" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Margin="0,0,0,16">
+                                <TextBlock x:Name="TxtOfficeHeader" Text="Microsoft Office Deployment" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtOfficeSubheader" Text="Powered by ODT..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+                            </StackPanel>
+
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                    <TextBlock x:Name="LblOfficeVersion" Text="Office Version" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbOfficeVersion" Margin="0,0,0,12"/>
+
+                                    <TextBlock x:Name="LblOfficeEdition" Text="Edition" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbOfficeEdition" Margin="0,0,0,12"/>
+
+                                    <TextBlock x:Name="LblOfficeLanguage" Text="Language" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbOfficeLanguage" Margin="0,0,0,12"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                                    <TextBlock x:Name="LblOfficeArch" Text="Architecture" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbOfficeArch" Margin="0,0,0,12"/>
+
+                                    <TextBlock x:Name="LblOfficeMode" Text="Deployment Mode" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbOfficeMode" Margin="0,0,0,12"/>
+
+                                    <TextBlock x:Name="LblOfficeProductKey" Text="Product Key (Optional)" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <TextBox x:Name="TxtOfficeProductKey" Height="32" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,5" FontSize="13" FontFamily="Consolas" CharacterCasing="Upper" FlowDirection="LeftToRight" ToolTip="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button x:Name="BtnOfficeDeploy" Style="{StaticResource AccentButton}" Content="Start Office Deployment" Margin="0,0,10,0"/>
+                                <Button x:Name="BtnOfficePreviewXml" Style="{StaticResource FluentButton}" Content="Preview XML" Margin="0,0,10,0"/>
+                                <Button x:Name="BtnOfficeScrub" Style="{StaticResource DangerButton}" Content="Remove / Scrub Existing Office"/>
+                            </StackPanel>
+                        </Grid>
+                </Border>
+
+                <!-- PAGE 3: OFFLINE REPOSITORY -->
+                <Border x:Name="PageOffline" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                                <TextBlock x:Name="TxtOfflineHeader" Text="Offline Repository &amp; USB Mode" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtOfflineSubheader" Text="Manage local installers..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+                            </StackPanel>
+
+                            <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,12">
+                                <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,8,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblOfflinePath" Text="Local Repository Path" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                        <TextBlock x:Name="ValOfflinePath" Text=".\OfflineApps" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="4,0,4,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblOfflineCount" Text="Cached App Packages" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                        <TextBlock x:Name="ValOfflineCount" Text="0" FontSize="15" FontWeight="Bold" Foreground="#22C55E" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="8,0,0,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblOfflineOfficeCache" Text="Offline Office Cache" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                        <TextBlock x:Name="ValOfflineOfficeCache" Text="0 MB" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                            </UniformGrid>
+
+                            <StackPanel Grid.Row="2" Margin="0,0,0,12">
+                                <CheckBox x:Name="ChkForceOffline" Content="Force Offline Mode" Margin="0,0,0,10"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnOfflineOpenFolder" Style="{StaticResource AccentButton}" Content="Open OfflineApps Folder" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnOfflineOpenOffice" Style="{StaticResource FluentButton}" Content="Open OfflineOffice Folder" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnOfflineRescan" Style="{StaticResource FluentButton}" Content="Rescan Local Cache"/>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <DataGrid x:Name="GridOfflineFiles" Grid.Row="3" AutoGenerateColumns="True" IsReadOnly="True"
+                                      Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                      BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                      HeadersVisibility="Column" ColumnHeaderHeight="32" RowHeight="28"/>
+                        </Grid>
+                </Border>
+
+                <!-- PAGE 4: SYSTEM TOOLS -->
+                <Border x:Name="PageSysTools" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <TextBlock x:Name="TxtSysHeader" Text="Quick System Tools &amp; Repair" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtSysSubheader" Text="System integrity repair..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,14"/>
+
+                                <TextBlock x:Name="TxtSysRepairGroup" Text="Windows Integrity &amp; Repair" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                <UniformGrid Columns="3" Margin="0,0,0,14">
+                                    <Button x:Name="BtnSysSfc" Style="{StaticResource AccentButton}" Margin="0,0,8,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysSfc" Text="Run SFC Scan" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysSfcDesc" Text="sfc /scannow" FontSize="11" Foreground="{DynamicResource AccentOnText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysDism" Style="{StaticResource AccentButton}" Margin="4,0,4,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysDism" Text="Run DISM RestoreHealth" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysDismDesc" Text="DISM /RestoreHealth" FontSize="11" Foreground="{DynamicResource AccentOnText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysDismClean" Style="{StaticResource FluentButton}" Margin="8,0,0,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysDismClean" Text="DISM Cleanup" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysDismCleanDesc" Text="StartComponentCleanup" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysWinUpdateReset" Style="{StaticResource FluentButton}" Margin="0,0,8,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysWinUpdateReset" Text="Reset Windows Update" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysWinUpdateResetDesc" Text="SoftwareDistribution &amp; catroot2" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysChkdsk" Style="{StaticResource FluentButton}" Margin="4,0,4,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysChkdsk" Text="Check Disk (Scan)" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysChkdskDesc" Text="chkdsk /scan" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysClearTemp" Style="{StaticResource FluentButton}" Margin="8,0,0,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysClearTemp" Text="Clear Temp Cache" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysClearTempDesc" Text="Clean %TEMP% &amp; Windows\Temp" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysBatteryReport" Style="{StaticResource FluentButton}" Margin="0,0,8,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysBatteryReport" Text="Battery Report" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysBatteryReportDesc" Text="powercfg /batteryreport" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysUpdate" Style="{StaticResource FluentButton}" Margin="4,0,4,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysUpdate" Text="Windows Update" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysUpdateDesc" Text="ms-settings:windowsupdate" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysWinUtil" Style="{StaticResource FluentButton}" Margin="8,0,0,8" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysWinUtil" Text="Chris Titus WinUtil" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysWinUtilDesc" Text="GitHub open-source Windows utility" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysDebloatAll" Style="{StaticResource AccentButton}" Background="#059669" BorderBrush="#34D399" Margin="0,0,8,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysDebloatAll" Text="Safe Windows Debloat" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysDebloatAllDesc" Text="Remove bloatware, telemetry, Bing" FontSize="11" Foreground="#D1FAE5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnSysDebloatTweaks" Style="{StaticResource FluentButton}" Margin="4,0,4,0" HorizontalContentAlignment="Stretch" Padding="12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtSysDebloatTweaks" Text="Privacy &amp; Classic Explorer" FontWeight="Bold"/>
+                                            <TextBlock x:Name="TxtSysDebloatTweaksDesc" Text="Telemetry/Ads + Classic right-click" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                </UniformGrid>
+
+                                <TextBlock x:Name="TxtSysConsolesGroup" Text="Administrative Consoles" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8"/>
+                                <WrapPanel Margin="0,0,0,14">
+                                    <Button x:Name="BtnSysTaskMgr" Style="{StaticResource FluentButton}" Content="Task Manager" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysDevMgmt" Style="{StaticResource FluentButton}" Content="Device Manager" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysServices" Style="{StaticResource FluentButton}" Content="Services" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysDiskMgmt" Style="{StaticResource FluentButton}" Content="Disk Management" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysEventVwr" Style="{StaticResource FluentButton}" Content="Event Viewer" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysResMon" Style="{StaticResource FluentButton}" Content="Resource Monitor" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysPerfMon" Style="{StaticResource FluentButton}" Content="Performance Monitor" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysRegedit" Style="{StaticResource FluentButton}" Content="Registry Editor" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysGpedit" Style="{StaticResource FluentButton}" Content="Group Policy" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysMsinfo" Style="{StaticResource FluentButton}" Content="System Info" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysDxdiag" Style="{StaticResource FluentButton}" Content="DirectX Diag" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysMdsched" Style="{StaticResource FluentButton}" Content="Memory Diagnostic" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysControl" Style="{StaticResource FluentButton}" Content="Control Panel" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysAppWiz" Style="{StaticResource FluentButton}" Content="Programs &amp; Features" Margin="0,0,8,8"/>
+                                </WrapPanel>
+
+                                <TextBlock x:Name="TxtSysUpdatesGroup" Text="Windows &amp; App Update Control" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,12,0,6"/>
+                                <TextBlock x:Name="TxtWuStatusBadge" Text="Active" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
+                                <WrapPanel Margin="0,0,0,14">
+                                    <Button x:Name="BtnSysWuPause" Style="{StaticResource FluentButton}" Content="Pause WU (35 Days)" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysWuResume" Style="{StaticResource FluentButton}" Content="Resume WU" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysWuBlockDrv" Style="{StaticResource FluentButton}" Content="Block Driver Updates" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysWuAllowDrv" Style="{StaticResource FluentButton}" Content="Allow Driver Updates" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysWuNoReboot" Style="{StaticResource FluentButton}" Content="Disable Auto-Reboot" Margin="0,0,8,8"/>
+                                    <Button x:Name="BtnSysWingetUpgrade" Style="{StaticResource AccentButton}" Content="Update All Apps (winget)" Margin="0,0,8,8"/>
+                                </WrapPanel>
+
+                                <TextBlock x:Name="TxtSysPowerGroup" Text="Power &amp; Firmware" FontSize="13.5" FontWeight="Bold" Foreground="#F87171" Margin="0,0,0,8"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="BtnSysRestart" Style="{StaticResource FluentButton}" Content="Restart PC" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnSysShutdown" Style="{StaticResource DangerButton}" Content="Shut Down PC" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnSysUefi" Style="{StaticResource FluentButton}" Content="Restart to UEFI / BIOS" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnSysAdvStartup" Style="{StaticResource FluentButton}" Content="Advanced Startup / Safe Mode"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                </Border>
+
+                <!-- PAGE 5: DEEP DIAGNOSTICS (BSOD & SYSTEM INTERNALS) -->
+                <Border x:Name="PageDiagnostics" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.ColumnSpan="2">
+                                <TextBlock x:Name="TxtDiagHeader" Text="Deep System &amp; BSOD Diagnostics" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtDiagSubheader" Text="Single-screen health analysis..." FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button x:Name="BtnDiagScan" Style="{StaticResource AccentButton}" Content="Run Full Deep Scan" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnDiagAutoFix" Style="{StaticResource AccentButton}" Background="#059669" BorderBrush="#34D399" Content="Scan &amp; Auto-Fix" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnDiagExport" Style="{StaticResource FluentButton}" Content="Export Report (.txt)" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnDiagMinidump" Style="{StaticResource FluentButton}" Content="Open Minidump Folder"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- 5 KPI CARDS -->
+                        <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10">
+                            <Border x:Name="CardDiagHealth" Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,6,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblDiagHealth" Text="Health Score" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValDiagHealth" Text="-- / 100" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblDiagBsod" Text="BSOD &amp; Crashes" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValDiagBsod" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblDiagHardware" Text="Storage &amp; Devices" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValDiagHardware" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblDiagResources" Text="CPU &amp; RAM" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValDiagResources" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="6,0,0,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblDiagServices" Text="Services &amp; Reboot" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValDiagServices" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- AI DIAGNOSTIC AGENT BANNER (ROW 2) -->
+                        <Border Grid.Row="2" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                        <TextBlock Text="&#xE99A;" FontFamily="Segoe MDL2 Assets" FontSize="13.5" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtAiPanelTitle" Text="AI Diagnostic Agent (Offline / Zero API Required)" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtAiModeBadge" Text="" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                        <TextBox x:Name="TxtAiPrompt" Width="390" Height="28" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,4" FontSize="12" Margin="0,0,6,0" ToolTip="Describe issue (e.g. PC is running slow)..."/>
+                                        <Button x:Name="BtnAiAnalyze" Style="{StaticResource AccentButton}" Content="Ask AI &amp; Run Checks" Padding="10,5" Margin="0,0,6,0"/>
+                                        <Button x:Name="BtnAiMarkWorked" Style="{StaticResource FluentButton}" Content="Mark Fix Worked" Padding="10,5" Margin="0,0,6,0"/>
+                                        <PasswordBox x:Name="TxtGeminiApiKey" Width="110" Height="28" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" Padding="6,4" ToolTip="Optional Gemini Key (Not Required)"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtAiSummary" Text="Type a symptom (e.g. 'PC is running slow')..." FontSize="11.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- SINGLE-SCREEN 2x2 DIAGNOSTICS GRID -->
+                        <Grid Grid.Row="3">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- TOP-LEFT: ALERTS -->
+                            <Grid Grid.Row="0" Grid.Column="0" Margin="0,0,6,6">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtDiagSecAlerts" Text="Alerts &amp; Recommended Actions" FontSize="12.5" FontWeight="Bold" Foreground="#FBBF24" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridDiagAlerts" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                          HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24">
+                                    <DataGrid.RowStyle>
+                                        <Style TargetType="DataGridRow">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Severity}" Value="CRITICAL">
+                                                    <Setter Property="Background" Value="{DynamicResource AlertCritBg}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource AlertCritFg}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Severity}" Value="WARN">
+                                                    <Setter Property="Background" Value="{DynamicResource AlertWarnBg}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource AlertWarnFg}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Severity}" Value="OK">
+                                                    <Setter Property="Background" Value="{DynamicResource AlertOkBg}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource AlertOkFg}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DataGrid.RowStyle>
+                                </DataGrid>
+                            </Grid>
+
+                            <!-- TOP-RIGHT: BSOD & CRASHES -->
+                            <Grid Grid.Row="0" Grid.Column="1" Margin="6,0,0,6">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtDiagSecCrashes" Text="BSOD Minidumps, BugCheck &amp; Crash Events" FontSize="12.5" FontWeight="Bold" Foreground="#F87171" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridDiagCrashes" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                          HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24"/>
+                            </Grid>
+
+                            <!-- BOTTOM-LEFT: HARDWARE & STORAGE -->
+                            <Grid Grid.Row="1" Grid.Column="0" Margin="0,6,6,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtDiagSecHardware" Text="Hardware, SMART Storage &amp; Device Faults" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridDiagHardware" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                          HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24"/>
+                            </Grid>
+
+                            <!-- BOTTOM-RIGHT: TOP PROCESSES -->
+                            <Grid Grid.Row="1" Grid.Column="1" Margin="6,6,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtDiagSecProcesses" Text="Top Resource-Consuming Processes" FontSize="12.5" FontWeight="Bold" Foreground="#4ADE80" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridDiagProcesses" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                          HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24"/>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+                <!-- PAGE 6: WINDOWS ISO & USB -->
+                <Border x:Name="PageIso" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Grid.Row="0" Margin="0,0,0,16">
+                            <TextBlock x:Name="TxtIsoHeader" Text="Windows &amp; Server ISO Downloader + USB Creator" FontSize="23" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtIsoSubheader" Text="Download official Windows 8.1, 10, 11 &amp; Windows Server ISOs..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+                        </StackPanel>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                    <TextBlock x:Name="LblIsoOs" Text="Windows / Server Edition" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbIsoOs" FlowDirection="LeftToRight" Margin="0,0,0,10"/>
+
+                                    <TextBlock x:Name="LblIsoRelease" Text="Release / Build" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="CmbIsoRelease" FlowDirection="LeftToRight" Grid.Column="0" Margin="0,0,8,0"/>
+                                        <Button x:Name="BtnIsoFetchBuilds" Grid.Column="1" Style="{StaticResource FluentButton}" Content="Fetch Live" Padding="10,7"/>
+                                    </Grid>
+
+                                    <TextBlock x:Name="LblIsoEdition" Text="Edition" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbIsoEdition" FlowDirection="LeftToRight" Margin="0,0,0,10"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                                    <TextBlock x:Name="LblIsoLang" Text="ISO Language" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbIsoLang" FlowDirection="LeftToRight" Margin="0,0,0,10"/>
+
+                                    <TextBlock x:Name="LblIsoArch" Text="Architecture" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <ComboBox x:Name="CmbIsoArch" FlowDirection="LeftToRight" Margin="0,0,0,10"/>
+
+                                    <TextBlock x:Name="LblIsoUsb" Text="Target USB Drive" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="CmbIsoUsb" FlowDirection="LeftToRight" Grid.Column="0" Margin="0,0,8,0"/>
+                                        <Button x:Name="BtnIsoRefreshUsb" Grid.Column="1" Style="{StaticResource FluentButton}" Content="Refresh USBs" Padding="10,7"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,2,0,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="TxtIsoCustomGroup" Text="Custom Unattended ISO / USB Options (autounattend.xml)" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,6"/>
+                                    <UniformGrid Columns="2" Margin="0,0,0,6">
+                                        <CheckBox x:Name="ChkIsoBypassWin11" Content="Bypass Win11 TPM / SecureBoot / RAM / CPU" IsChecked="True" Margin="0,0,8,4" FontSize="12"/>
+                                        <CheckBox x:Name="ChkIsoSkipOobe" Content="Skip OOBE &amp; Microsoft Account (BypassNRO)" IsChecked="True" Margin="0,0,0,4" FontSize="12"/>
+                                        <CheckBox x:Name="ChkIsoAutoDebloat" Content="Auto-Debloat &amp; Privacy Hardening on First Boot" IsChecked="True" Margin="0,0,8,4" FontSize="12"/>
+                                        <CheckBox x:Name="ChkIsoPostApps" Content="Auto-Install Apps After Setup" IsChecked="True" Margin="0,0,0,4" FontSize="12"/>
+                                    </UniformGrid>
+                                    <UniformGrid Columns="3" Margin="0,0,0,6">
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock x:Name="LblIsoLocalUser" Text="Local Admin User (Optional)" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                            <TextBox x:Name="TxtIsoLocalUser" Text="Admin" Height="26" Background="{DynamicResource BgSurface}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="6,3" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Margin="4,0,4,0">
+                                            <TextBlock x:Name="LblIsoLocalPass" Text="Password (Optional)" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                            <TextBox x:Name="TxtIsoLocalPass" Text="" Height="26" Background="{DynamicResource BgSurface}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="6,3" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Margin="8,0,0,0">
+                                            <TextBlock x:Name="LblIsoCompName" Text="Computer Name (Optional)" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                            <TextBox x:Name="TxtIsoCompName" Text="" Height="26" Background="{DynamicResource BgSurface}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="6,3" FontSize="12" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </UniformGrid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <CheckBox x:Name="ChkIsoAutoLogon" Content="Auto-Login on First Boot" IsChecked="True" FontSize="12" Margin="0,0,14,0" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnIsoPickApps" Style="{StaticResource FluentButton}" Content="Choose Post-Install Apps..." Padding="10,4" FontSize="12" Margin="0,0,10,0"/>
+                                        <TextBlock x:Name="TxtIsoAppsSummary" Text="Post-Install Apps: Tech Pack" FontSize="11.5" FontWeight="SemiBold" Foreground="#4ADE80" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        </ScrollViewer>
+
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button x:Name="BtnIsoDownload" Style="{StaticResource FluentButton}" Content="Download ISO Only" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnIsoDownloadBurn" Style="{StaticResource AccentButton}" Content="Download &amp; Burn to USB" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnIsoBurnLocal" Style="{StaticResource FluentButton}" Content="Burn Local ISO to USB" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnIsoBuildCustom" Style="{StaticResource AccentButton}" Background="#059669" BorderBrush="#34D399" Content="Build Custom .ISO"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 7: DRIVERS & HARDWARE -->
+                <Border x:Name="PageDrivers" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                            <TextBlock x:Name="TxtDrvHeader" Text="Drivers, BIOS &amp; Hardware Inventory" FontSize="23" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtDrvSubheader" Text="Export all 3rd-party drivers..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                            <Button x:Name="BtnDrvBackup" Style="{StaticResource AccentButton}" Content="Backup All Drivers" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnDrvRestore" Style="{StaticResource FluentButton}" Content="Restore Drivers from Folder" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnDrvRefresh" Style="{StaticResource FluentButton}" Content="Refresh Hardware" Margin="0,0,8,0"/>
+                            <Button x:Name="BtnDrvDevMgr" Style="{StaticResource FluentButton}" Content="Device Manager"/>
+                        </StackPanel>
+                        <DataGrid x:Name="GridDriversHw" Grid.Row="2" AutoGenerateColumns="True" IsReadOnly="True"
+                                  Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                  BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}"
+                                  HeadersVisibility="Column" ColumnHeaderHeight="30" RowHeight="26"/>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 8: SECURITY, STARTUP & USERS -->
+                <Border x:Name="PageSecurity" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                            <TextBlock x:Name="TxtSecHeader" Text="Security, Startup &amp; Local Users" FontSize="23" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtSecSubheader" Text="Manage Defender, Firewall..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,10">
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,6,0">
+                                <StackPanel>
+                                    <TextBlock Text="Windows Defender" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValSecDefender" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="#4ADE80" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="Windows Firewall" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValSecFirewall" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="6,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="BitLocker" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock x:Name="ValSecBitLocker" Text="--" FontSize="13.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
+                            <Button x:Name="BtnSecScan" Style="{StaticResource AccentButton}" Content="Defender Quick Scan" Margin="0,0,6,0" Padding="10,6"/>
+                            <Button x:Name="BtnSecFirewall" Style="{StaticResource FluentButton}" Content="Enable All Firewalls" Margin="0,0,6,0" Padding="10,6"/>
+                            <Button x:Name="BtnSecDisableStartup" Style="{StaticResource DangerButton}" Content="Remove Selected Startup" Margin="0,0,6,0" Padding="10,6"/>
+                            <Button x:Name="BtnSecCreateAdmin" Style="{StaticResource FluentButton}" Content="Create Local Admin" Margin="0,0,6,0" Padding="10,6"/>
+                            <Button x:Name="BtnSecRefresh" Style="{StaticResource FluentButton}" Content="Refresh Security" Padding="10,6"/>
+                        </StackPanel>
+                        <Grid Grid.Row="3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Margin="0,0,6,0">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtSecGrpStartup" Text="Startup Programs" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridSecStartup" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True" SelectionMode="Single"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}" HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24"/>
+                            </Grid>
+                            <Grid Grid.Column="1" Margin="6,0,0,0">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtSecGrpUsers" Text="Local Users" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4"/>
+                                <DataGrid x:Name="GridSecUsers" Grid.Row="1" AutoGenerateColumns="True" IsReadOnly="True"
+                                          Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                          BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource BorderBrushSubtle}" HeadersVisibility="Column" ColumnHeaderHeight="28" RowHeight="24"/>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 9: BACKUP & MIGRATION -->
+                <Border x:Name="PageBackup" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="TxtBkpHeader" Text="Backup, Restore Point &amp; Migration" FontSize="23" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtBkpSubheader" Text="Back up Desktop/Documents..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,16"/>
+                        <UniformGrid Columns="2">
+                            <Button x:Name="BtnBkpProfile" Style="{StaticResource AccentButton}" Content="Backup User Profile" Margin="0,0,8,10" Padding="14,12"/>
+                            <Button x:Name="BtnBkpRestorePt" Style="{StaticResource FluentButton}" Content="Create Restore Point" Margin="8,0,0,10" Padding="14,12"/>
+                            <Button x:Name="BtnBkpAppsCsv" Style="{StaticResource FluentButton}" Content="Export Installed Apps (.csv)" Margin="0,0,8,0" Padding="14,12"/>
+                            <Button x:Name="BtnBkpWifi" Style="{StaticResource FluentButton}" Content="Export Wi-Fi Profiles (.txt)" Margin="8,0,0,0" Padding="14,12"/>
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- PAGE 10: CMD & POWERSHELL HUB -->
+                <Border x:Name="PageCmdHub" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock x:Name="TxtCmdHeader" Text="CMD &amp; PowerShell Technician Hub" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtCmdSubheader" Text="Browse categorized Windows CMD &amp; PowerShell commands..." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBox x:Name="TxtCmdSearch" Width="230" Height="32" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,5" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                <Border Background="{DynamicResource AccentSoft}" CornerRadius="8" Padding="9,5" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtCmdCount" Text="72" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <WrapPanel x:Name="PanelCmdCategories" Grid.Row="1" Margin="0,0,0,10"/>
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                            <WrapPanel x:Name="PanelCmdCards"/>
+                        </ScrollViewer>
+                        <Border Grid.Row="3" Background="{DynamicResource BgSurfaceAlt}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="0,10,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="&gt;_" FontFamily="Consolas" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="4,0,8,0"/>
+                                <TextBox x:Name="TxtCmdCustom" Grid.Column="1" Height="30" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,5" FontFamily="Consolas" FontSize="12" FlowDirection="LeftToRight" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnCmdRunCustomPs" Grid.Column="2" Style="{StaticResource AccentButton}" Content="Run PowerShell" Padding="12,6" Margin="0,0,6,0"/>
+                                <Button x:Name="BtnCmdRunCustomCmd" Grid.Column="3" Style="{StaticResource FluentButton}" Content="Run CMD" Padding="12,6"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 11: REMOTE SUPPORT (AnyDesk embedded in this window) -->
+                <Border x:Name="PageRemote" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtRemoteHeader" Text="Remote Support (AnyDesk / RustDesk)" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtRemoteSubheader" Text="AnyDesk runs right here inside TechFlex." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        <!-- AnyDesk / IP scanner switch -->
+                        <Border Grid.Column="1" VerticalAlignment="Center" Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="11" Padding="3" Margin="16,0,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="BtnRemoteTabAnyDesk" Style="{StaticResource SegButton}" Tag="active">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE8AF;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtRemoteTabAnyDesk" Text="AnyDesk" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnRemoteTabRustDesk" Style="{StaticResource SegButton}" Margin="3,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtRemoteTabRustDesk" Text="RustDesk" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="BtnRemoteTabScan" Style="{StaticResource SegButton}" Margin="3,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE968;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtRemoteTabScan" Text="IP Scanner" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                        </Grid>
+
+
+                        <!-- AnyDesk pane: TechFlex's own remote-support screen. AnyDesk stays in the background;
+                             only the remote screen of a live session is shown, inside RemoteSession. -->
+                        <Grid x:Name="RemoteAnyDeskPane" Grid.Row="2">
+                            <Grid x:Name="RemoteHome">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="340"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- This computer -->
+                                <Border Style="{StaticResource CardBorder}" Padding="18" Margin="0,0,14,0">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="TxtRemoteThisPc" Text="This computer" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <Border x:Name="PillRemoteStatus" Grid.Column="1" CornerRadius="10" Padding="9,3" Background="{DynamicResource BgSurfaceHover}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse x:Name="DotRemoteStatus" Width="8" Height="8" Fill="#8A90A2" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <TextBlock x:Name="TxtRemoteStatus" Text="..." FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock x:Name="LblRemoteMyId" Text="Your AnyDesk ID" FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,16,0,2"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="ValRemoteMyId" Text="---" FontSize="30" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" FlowDirection="LeftToRight" HorizontalAlignment="Left"/>
+                                                <Button x:Name="BtnRemoteCopyId" Grid.Column="1" Style="{StaticResource FluentButton}" Padding="10,6" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock x:Name="TxtRemoteCopyId" Text="Copy" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock x:Name="TxtRemoteAlias" Text="" FontSize="12.5" Foreground="{DynamicResource NavText}" FlowDirection="LeftToRight" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="TxtRemoteVersion" Text="" FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="TxtRemoteShareHint" Text="" FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+
+                                            <Border x:Name="BannerRemoteIncoming" Background="#1F7F1D1D" BorderBrush="#F87171" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,12,0,0" Visibility="Collapsed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#F87171" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtRemoteIncoming" Text="" FontSize="12.5" TextWrapping="Wrap" MaxWidth="250"/>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <Border Height="1" Background="{DynamicResource BorderBrushSubtle}" Margin="0,16,0,14"/>
+                                            <TextBlock x:Name="TxtRemoteUaTitle" Text="Unattended access" FontSize="14" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="TxtRemoteUaHint" Text="" FontSize="12" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,8"/>
+                                            <Grid Margin="0,0,0,6">
+                                                <PasswordBox x:Name="PwdRemoteUa" Height="32" Padding="8,4" FlowDirection="LeftToRight"/>
+                                                <TextBlock x:Name="HintRemoteUa" Text="New password" Foreground="{DynamicResource TextMuted}" FontSize="12.5" VerticalAlignment="Center" Margin="10,0" IsHitTestVisible="False"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,8">
+                                                <PasswordBox x:Name="PwdRemoteUa2" Height="32" Padding="8,4" FlowDirection="LeftToRight"/>
+                                                <TextBlock x:Name="HintRemoteUa2" Text="Repeat password" Foreground="{DynamicResource TextMuted}" FontSize="12.5" VerticalAlignment="Center" Margin="10,0" IsHitTestVisible="False"/>
+                                            </Grid>
+                                            <Button x:Name="BtnRemoteUaSet" Style="{StaticResource FluentButton}" Padding="12,7" HorizontalAlignment="Left">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtRemoteUaSet" Text="Set password" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Border Height="1" Background="{DynamicResource BorderBrushSubtle}" Margin="0,16,0,12"/>
+                                            <WrapPanel>
+                                                <Button x:Name="BtnRemoteOpenAnyDesk" Style="{StaticResource FluentButton}" Content="Open AnyDesk" Padding="11,6" Margin="0,0,6,6"/>
+                                                <Button x:Name="BtnRemoteSettings" Style="{StaticResource FluentButton}" Content="AnyDesk settings" Padding="11,6" Margin="0,0,6,6"/>
+                                                <Button x:Name="BtnRemoteMore" Style="{StaticResource FluentButton}" Padding="11,6" Margin="0,0,0,6">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="TxtRemoteMore" Text="More" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" Margin="8,1,0,0" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Popup x:Name="PopRemoteMore" PlacementTarget="{Binding ElementName=BtnRemoteMore}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                                    <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1" CornerRadius="10" Padding="4" Margin="0,6,0,0" MinWidth="220">
+                                                        <StackPanel>
+                                                            <Button x:Name="BtnRemoteQuickAssist" Style="{StaticResource MenuRowButton}" Content="Quick Assist"/>
+                                                            <Button x:Name="BtnRemoteMstsc" Style="{StaticResource MenuRowButton}" Content="Remote Desktop (mstsc)"/>
+                                                            <Button x:Name="BtnRemoteRdpOn" Style="{StaticResource MenuRowButton}" Content="Enable RDP"/>
+                                                            <Button x:Name="BtnRemoteRdpOff" Style="{StaticResource MenuRowButton}" Content="Disable RDP"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Popup>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Border>
+
+                                <!-- Connect + recent connections -->
+                                <Grid Grid.Column="1">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <Border Style="{StaticResource CardBorder}" Padding="18" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtRemoteConnectTitle" Text="Connect to a remote device" FontSize="16" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="TxtRemoteConnectSub" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,12"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="200"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid>
+                                                    <TextBox x:Name="TxtRemoteConnectId" Height="46" Padding="12,0" FontSize="20" FontFamily="Consolas" FlowDirection="LeftToRight" VerticalContentAlignment="Center"/>
+                                                    <TextBlock x:Name="HintRemoteConnectId" Text="AnyDesk ID" Foreground="{DynamicResource TextMuted}" FontSize="15" VerticalAlignment="Center" Margin="14,0" IsHitTestVisible="False"/>
+                                                </Grid>
+                                                <Grid Grid.Column="1" Margin="10,0,0,0">
+                                                    <PasswordBox x:Name="PwdRemoteConnect" Height="46" Padding="10,0" FontSize="14" FlowDirection="LeftToRight" VerticalContentAlignment="Center"/>
+                                                    <TextBlock x:Name="HintRemoteConnectPwd" Text="Password (optional)" Foreground="{DynamicResource TextMuted}" FontSize="12.5" VerticalAlignment="Center" Margin="12,0" IsHitTestVisible="False"/>
+                                                </Grid>
+                                            </Grid>
+                                            <WrapPanel Margin="0,12,0,0">
+                                                <Button x:Name="BtnRemoteConnect" Style="{StaticResource AccentButton}" Padding="18,9" Margin="0,0,8,6">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE8AF;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                        <TextBlock x:Name="TxtRemoteConnect" Text="Connect" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button x:Name="BtnRemoteFileTransfer" Style="{StaticResource FluentButton}" Padding="14,9" Margin="0,0,14,6">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE8B5;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                        <TextBlock x:Name="TxtRemoteFileTransfer" Text="File transfer" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <CheckBox x:Name="ChkRemoteAutoFull" Content="Open in full screen" VerticalAlignment="Center" Margin="0,0,0,6"/>
+                                            </WrapPanel>
+                                            <TextBlock x:Name="TxtRemoteConnectStatus" Text="" FontSize="12.5" Foreground="#F5A524" TextWrapping="Wrap" Margin="2,4,0,0" Visibility="Collapsed"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="14,14,14,8">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="*"/>
+                                            </Grid.RowDefinitions>
+                                            <Grid Margin="4,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="TxtRemoteRecentTitle" Text="Recent connections" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <Button x:Name="BtnRemoteRecentRefresh" Grid.Column="1" Style="{StaticResource MiniIconButton}" Content="&#xE72C;" FontSize="13" ToolTip="Refresh"/>
+                                            </Grid>
+                                            <ListBox x:Name="LstRemoteRecent" Grid.Row="1" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                                <ListBox.ItemContainerStyle>
+                                                    <Style TargetType="ListBoxItem">
+                                                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                                        <Setter Property="Cursor" Value="Hand"/>
+                                                        <Setter Property="Template">
+                                                            <Setter.Value>
+                                                                <ControlTemplate TargetType="ListBoxItem">
+                                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="10,7" Margin="0,0,0,2">
+                                                                        <ContentPresenter/>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgSurfaceHover}"/>
+                                                                        </Trigger>
+                                                                        <Trigger Property="IsSelected" Value="True">
+                                                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </Style>
+                                                </ListBox.ItemContainerStyle>
+                                                <ListBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="40"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Width="32" Height="32" CornerRadius="9" Background="{DynamicResource AccentSoft}" HorizontalAlignment="Left">
+                                                                <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{DynamicResource TextPrimary}" FlowDirection="LeftToRight" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding SubLine}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                                            </StackPanel>
+                                                            <TextBlock Grid.Column="2" Text="{Binding When}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" FlowDirection="LeftToRight" Margin="10,0"/>
+                                                            <Button Grid.Column="3" Tag="connect" Style="{StaticResource FluentButton}" Content="{Binding ConnectText}" Padding="11,5" VerticalAlignment="Center"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ListBox.ItemTemplate>
+                                            </ListBox>
+                                            <TextBlock x:Name="TxtRemoteRecentEmpty" Grid.Row="1" Text="" Foreground="{DynamicResource TextMuted}" FontSize="12.5" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Visibility="Collapsed"/>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                            </Grid>
+
+                            <!-- A live session: TechFlex's bar on top, the remote screen below -->
+                            <Grid x:Name="RemoteSession" Visibility="Collapsed">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Style="{StaticResource CardBorder}" Padding="12,8" Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse x:Name="DotRemoteSession" Width="10" Height="10" Fill="#F5A524" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                            <StackPanel>
+                                                <TextBlock x:Name="TxtRemoteSessionTitle" Text="" FontSize="14" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="TxtRemoteSessionSub" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <Button x:Name="BtnRemoteFull" Style="{StaticResource AccentButton}" Padding="12,7" Margin="8,2,0,2">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE740;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtRemoteFull" Text="Full screen" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <Button x:Name="BtnRemoteTabs" Style="{StaticResource FluentButton}" Content="Hide AnyDesk bar" Padding="12,7" Margin="8,2,0,2"/>
+                                            <Button x:Name="BtnRemotePopOut" Style="{StaticResource FluentButton}" Content="Pop Out" Padding="12,7" Margin="8,2,0,2"/>
+                                            <Button x:Name="BtnRemoteEnd" Style="{StaticResource DangerButton}" Padding="12,7" Margin="8,2,0,2">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="TxtRemoteEnd" Text="End session" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </WrapPanel>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="BorderRemoteHost" Grid.Row="1" Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="10" FlowDirection="LeftToRight" ClipToBounds="True">
+                                    <StackPanel x:Name="PanelRemoteIdle" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
+                                        <TextBlock Text="&#xE8AF;" FontFamily="Segoe MDL2 Assets" FontSize="34" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                                        <TextBlock x:Name="TxtRemotePlaceholder" Text="" HorizontalAlignment="Center" Foreground="{DynamicResource TextMuted}" FontSize="14" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="480"/>
+                                        <Button x:Name="BtnRemoteStart" Style="{StaticResource FluentButton}" HorizontalAlignment="Center" Padding="18,8" Margin="0,14,0,0">
+                                            <TextBlock x:Name="TxtRemoteStart" Text="Cancel" VerticalAlignment="Center"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Grid>
+
+                        <!-- IP scanner pane -->
+                        <Grid x:Name="RemoteScanPane" Grid.Row="2" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LblScanRange" Text="Range" FontSize="12.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBox x:Name="TxtScanRange" Grid.Column="1" Width="210" Height="34" Padding="10,0" FontSize="13.5" FontFamily="Consolas" FlowDirection="LeftToRight" BorderThickness="1" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnScanStart" Grid.Column="2" Style="{StaticResource AccentButton}" Padding="16,7" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtScanStart" Text="Scan network" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <CheckBox x:Name="ChkScanPorts" Grid.Column="3" Content="Check open ports" IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <TextBlock x:Name="TxtScanSummary" Grid.Column="4" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            </Grid>
+                            <DataGrid x:Name="GridScan" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" CanUserAddRows="False"
+                                      Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" RowBackground="{DynamicResource BgSurfaceAlt}" AlternatingRowBackground="{DynamicResource BgSurface}"
+                                      HeadersVisibility="Column" ColumnHeaderHeight="34" RowHeight="30">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="IP Address" Binding="{Binding IP}" Width="120"/>
+                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="4*"/>
+                                    <DataGridTextColumn Header="Type" Binding="{Binding KindText}" Width="5*"/>
+                                    <DataGridTextColumn Header="Open ports" Binding="{Binding Ports}" Width="6*"/>
+                                    <DataGridTextColumn Header="MAC" Binding="{Binding MAC}" Width="140"/>
+                                    <DataGridTextColumn Header="Ping" Binding="{Binding Ping}" Width="64"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <WrapPanel Grid.Row="2" Margin="0,10,0,0">
+                                <Button x:Name="BtnScanRdp" Style="{StaticResource FluentButton}" Content="Remote Desktop" Padding="12,7" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnScanAnyDesk" Style="{StaticResource FluentButton}" Content="Connect with AnyDesk" Padding="12,7" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnScanShare" Style="{StaticResource FluentButton}" Content="Shared folders" Padding="12,7" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnScanWeb" Style="{StaticResource FluentButton}" Content="Open in browser" Padding="12,7" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnScanCopy" Style="{StaticResource FluentButton}" Content="Copy IP" Padding="12,7" Margin="0,0,8,6"/>
+                                <Button x:Name="BtnScanExport" Style="{StaticResource FluentButton}" Content="Export CSV" Padding="12,7" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+                <!-- PAGE 12: PRO TOOLBOX (catalog-driven cards from modules/toolbox.ps1) -->
+                <Border x:Name="PageToolbox" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock x:Name="TxtToolboxHeader" Text="Pro Toolbox" FontSize="23" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="TxtToolboxSubheader" Text="One-click fixes, tweaks and tests." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBox x:Name="TxtToolboxSearch" Width="220" Height="32" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,5" FontSize="12" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                <Border Background="{DynamicResource AccentSoft}" CornerRadius="8" Padding="9,5" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtToolboxCount" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <WrapPanel x:Name="PanelToolboxCats" Grid.Row="1" Margin="0,0,0,8"/>
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                            <WrapPanel x:Name="PanelToolboxCards"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 14: PI AGENT (OpenRouter key / Claude Code / Codex / Gemini CLI) -->
+                <Border x:Name="PagePiAgent" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                            <TextBlock x:Name="TxtPiHeader" Text="Pi Agent" FontSize="23" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtPiSubheader" Text="Chat with an AI model." FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Border Grid.Row="1" Background="{DynamicResource BgSurfaceAlt}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="12" Padding="12,10" Margin="0,0,0,10">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="230"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                        <TextBlock x:Name="LblPiProvider" Text="Provider" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="CmbPiProvider" FlowDirection="LeftToRight"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                        <TextBlock x:Name="LblPiModel" Text="Model" FontSize="12.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="TxtPiModel" Grid.Column="0" Height="36" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="8,5" FontSize="12.5" FlowDirection="LeftToRight" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                            <ComboBox x:Name="CmbPiModels" Grid.Column="1" FlowDirection="LeftToRight"/>
+                                        </Grid>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Bottom" Orientation="Horizontal">
+                                        <Button x:Name="BtnPiLoadModels" Style="{StaticResource FluentButton}" Content="Load models" Padding="12,8" Margin="0,0,6,0"/>
+                                        <Button x:Name="BtnPiRedetect" Style="{StaticResource FluentButton}" Content="Re-check" Padding="12,8"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid x:Name="PanelPiKey" Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="LblPiKey" Grid.Column="0" Text="OpenRouter API key / token" FontSize="12.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <PasswordBox x:Name="TxtPiKey" Grid.Column="1" Height="32" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" Padding="8,5" FlowDirection="LeftToRight" Margin="0,0,8,0"/>
+                                    <CheckBox x:Name="ChkPiRemember" Grid.Column="2" Content="Remember" IsChecked="True" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnPiSaveKey" Grid.Column="3" Style="{StaticResource AccentButton}" Content="Save key" Padding="12,6" Margin="0,0,6,0"/>
+                                    <Button x:Name="BtnPiGetKey" Grid.Column="4" Style="{StaticResource FluentButton}" Content="Get a key" Padding="12,6"/>
+                                </Grid>
+                                <TextBlock x:Name="TxtPiDetect" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="2" Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="12" Padding="4">
+                            <TextBox x:Name="TxtPiChat" IsReadOnly="True" VerticalContentAlignment="Top" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Background="Transparent" Foreground="{DynamicResource TextPrimary}" BorderThickness="0" Padding="10,8" FontSize="13" FontFamily="Segoe UI, Consolas"/>
+                        </Border>
+                        <Grid Grid.Row="3" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="TxtPiPrompt" Grid.Column="0" MinHeight="40" MaxHeight="120" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="10,8" FontSize="13" TextWrapping="Wrap" AcceptsReturn="False" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnPiSend" Style="{StaticResource AccentButton}" Content="Send" Padding="16,8" Margin="0,0,6,0"/>
+                                <Button x:Name="BtnPiTerminal" Style="{StaticResource FluentButton}" Content="Open in terminal" Padding="12,8" Margin="0,0,6,0"/>
+                                <Button x:Name="BtnPiCopy" Style="{StaticResource FluentButton}" Content="Copy" Padding="12,8" Margin="0,0,6,0"/>
+                                <Button x:Name="BtnPiClear" Style="{StaticResource FluentButton}" Content="New chat" Padding="12,8"/>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- PAGE 15: PRO TOOLS (Extended mode, Ctrl+K) -->
+                <Border x:Name="PagePro" Style="{StaticResource PageSurface}" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock x:Name="TxtProHeader" Text="Pro Tools" FontSize="23" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtProSubheader" Text="" FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Grid Grid.Row="1" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="190"/>
+                                <ColumnDefinition Width="150"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="TxtProSearch" Grid.Column="0" Height="36" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" Padding="10,5" FontSize="13" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                            <ComboBox x:Name="CmbProCat" Grid.Column="1" Margin="0,0,8,0" VerticalContentAlignment="Center"/>
+                            <ComboBox x:Name="CmbProProfile" Grid.Column="2" Margin="0,0,8,0" VerticalContentAlignment="Center"/>
+                            <CheckBox x:Name="ChkProDryRun" Grid.Column="3" Content="Dry-run" VerticalAlignment="Center"/>
+                        </Grid>
+                        <StackPanel Grid.Row="2" Margin="0,0,0,6">
+                            <WrapPanel x:Name="PanelProSuggest" Margin="0,0,0,4"/>
+                            <WrapPanel x:Name="PanelProFav"/>
+                        </StackPanel>
+                        <Grid Grid.Row="3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*"/>
+                                <ColumnDefinition Width="3*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Margin="0,0,10,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtProCount" Grid.Row="0" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="2,0,0,4"/>
+                                <ListBox x:Name="LstPro" Grid.Row="1" Background="{DynamicResource BgInput}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizing="True"/>
+                            </Grid>
+                            <Grid Grid.Column="1">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Background="{DynamicResource BgSurfaceAlt}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtProTitle" Text="" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="TxtProMeta" Text="" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                        <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                                            <TextBlock x:Name="TxtProPlan" Text="" FontSize="11.5" FontFamily="Consolas" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" FlowDirection="LeftToRight"/>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel x:Name="PanelProParams" Grid.Row="1" Margin="0,0,0,4"/>
+                                <WrapPanel Grid.Row="2" Margin="0,0,0,8">
+                                    <Button x:Name="BtnProRun" Style="{StaticResource AccentButton}" Content="Run" Padding="16,7" Margin="0,0,6,4"/>
+                                    <Button x:Name="BtnProPreview" Style="{StaticResource FluentButton}" Content="Preview" Padding="12,7" Margin="0,0,6,4"/>
+                                    <Button x:Name="BtnProCancel" Style="{StaticResource FluentButton}" Content="Cancel" Padding="12,7" Margin="0,0,6,4" IsEnabled="False"/>
+                                    <Button x:Name="BtnProFav" Style="{StaticResource FluentButton}" Content="Favorite" Padding="12,7" Margin="0,0,6,4"/>
+                                    <Button x:Name="BtnProCopy" Style="{StaticResource FluentButton}" Content="Copy" Padding="12,7" Margin="0,0,6,4"/>
+                                    <Button x:Name="BtnProCopyRedacted" Style="{StaticResource FluentButton}" Content="Copy (private hidden)" Padding="12,7" Margin="0,0,6,4"/>
+                                    <Button x:Name="BtnProSave" Style="{StaticResource FluentButton}" Content="Save" Padding="12,7" Margin="0,0,0,4"/>
+                                </WrapPanel>
+                                <Border Grid.Row="3" Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="10" Padding="4">
+                                    <TextBox x:Name="TxtProOut" IsReadOnly="True" TextWrapping="NoWrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Background="Transparent" Foreground="{DynamicResource TextPrimary}" BorderThickness="0" Padding="8,6" FontSize="12" FontFamily="Consolas" FlowDirection="LeftToRight"/>
+                                </Border>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+        <!-- LIVE CONSOLE / LOG PANEL -->
+        <Border Grid.Row="2" Background="{DynamicResource BgConsole}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="14" Margin="18,2,18,16" Padding="14,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Friendly task card: what is happening now, in plain words, with a big progress bar -->
+                <Border x:Name="TaskCard" Grid.Row="1" Background="{DynamicResource BgSurfaceAlt}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,8" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="TxtTaskStep" Text="" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                        <TextBlock x:Name="TxtTaskTitle" Grid.Row="1" Text="" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                        <TextBlock x:Name="TxtTaskPct" FlowDirection="LeftToRight" Grid.Column="1" Grid.RowSpan="2" Text="" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                        <ProgressBar x:Name="TaskBigProgress" Grid.Row="2" Grid.ColumnSpan="2" Height="14" Minimum="0" Maximum="100" Value="0" Margin="0,8,0,6"
+                                     Background="{DynamicResource BgSurface}" Foreground="{DynamicResource AccentBrush}" BorderThickness="0"/>
+                        <TextBlock x:Name="TxtTaskDetail" Grid.Row="3" Grid.ColumnSpan="2" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="0" Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtLogHeader" Text="Live Execution Console" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtTaskTimer" Text="" FontSize="11.5" FontWeight="SemiBold" Foreground="#16A34A" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="BtnCopyLog" Style="{StaticResource MiniIconButton}" Content="Copy Log" FontFamily="Segoe UI" FontSize="11.5" Padding="8,3" Margin="0,0,4,0"/>
+                        <Button x:Name="BtnExpandLog" Style="{StaticResource MiniIconButton}" Content="Expand" FontFamily="Segoe UI" FontSize="11.5" Padding="8,3" Margin="0,0,4,0"/>
+                        <Button x:Name="BtnClearLog" Style="{StaticResource MiniIconButton}" Content="Clear Log" FontFamily="Segoe UI" FontSize="11.5" Padding="8,3"/>
+                    </StackPanel>
+                </Grid>
+
+                <RichTextBox x:Name="TxtConsole" Grid.Row="2" IsReadOnly="True" VerticalScrollBarVisibility="Auto"
+                             Background="{DynamicResource BgConsoleInner}" Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderBrushSubtle}" BorderThickness="1"
+                             FontFamily="Consolas" FontSize="13" Padding="8" FlowDirection="LeftToRight">
+                    <FlowDocument LineHeight="18"/>
+                </RichTextBox>
+
+                <Grid Grid.Row="3" Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="240"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TxtStatus" Text="Ready" FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                    <ProgressBar x:Name="TaskProgress" Grid.Column="1" Height="10" Minimum="0" Maximum="100" Value="0"
+                                 Background="{DynamicResource BgSurface}" Foreground="{DynamicResource AccentBrush}" BorderThickness="0"/>
+                </Grid>
+            </Grid>
+        </Border>
+            </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+    </Border>
+</Window>
+'@
+
+function Start-TechFlexGui {
+    param(
+        [scriptblock]$OnLoaded
+    )
+
+    $reader = [System.Xml.XmlNodeReader]::new([xml]$script:MainWindowXaml)
+    $window = [Windows.Markup.XamlReader]::Load($reader)
+
+    $controls = @{}
+    foreach ($name in @(
+        'OuterHost', 'RootGrid', 'BtnRemoteTabAnyDesk', 'BtnRemoteTabScan', 'BtnRemoteTabRustDesk', 'TxtRemoteTabRustDesk', 'TxtRemoteTabAnyDesk', 'TxtRemoteTabScan', 'RemoteAnyDeskPane', 'RemoteScanPane', 'BtnRemoteTabs', 'BtnRemoteFull', 'TxtRemoteFull', 'PanelRemoteIdle', 'BtnRemoteStart', 'TxtRemoteStart', 'BtnRemoteMore', 'TxtRemoteMore', 'PopRemoteMore', 'LblScanRange', 'TxtScanRange', 'BtnScanStart', 'TxtScanStart', 'ChkScanPorts', 'TxtScanSummary', 'GridScan', 'BtnScanRdp', 'BtnScanAnyDesk', 'BtnScanShare', 'BtnScanWeb', 'BtnScanCopy', 'BtnScanExport', 'TxtPageGroup', 'TxtPageSep', 'TxtPageTitle', 'BtnWinMin', 'BtnWinMax', 'BtnWinClose', 'ImgHeaderLogo', 'ImgSidebarAccent', 'TxtAppTitle', 'TxtAppSubtitle', 'TxtVersionBadge', 'TxtAdminBadge', 'BadgeNetwork', 'DotNetwork', 'TxtNetworkBadge',
+        'BtnThemeToggle', 'IconThemeToggle', 'TxtThemeToggle', 'BtnLangToggle', 'TxtLangToggle', 'BtnModeToggle', 'TxtModeToggle',
+        'NavBtnPro', 'TxtNavPro', 'PagePro', 'TxtProHeader', 'TxtProSubheader', 'TxtProSearch', 'CmbProCat', 'CmbProProfile', 'ChkProDryRun', 'PanelProSuggest', 'PanelProFav', 'TxtProCount', 'LstPro',
+        'TxtProTitle', 'TxtProMeta', 'TxtProPlan', 'PanelProParams', 'BtnProRun', 'BtnProPreview', 'BtnProCancel', 'BtnProFav', 'BtnProCopy', 'BtnProCopyRedacted', 'BtnProSave', 'TxtProOut',
+        'InfoCardsRow', 'LblComputerName', 'ValComputerName', 'BtnCopyComputerName', 'BtnRefreshAll1',
+        'LblIPv4', 'ValIPv4', 'BtnCopyIPv4', 'BtnRefreshAll2',
+        'LblMAC', 'ValMAC', 'BtnCopyMAC', 'BtnRefreshAll3',
+        'LblWindows', 'ValWindows', 'BtnCopyWindows', 'BtnRefreshAll4',
+        'NavBtnNetwork', 'TxtNavNetwork', 'NavBtnDiagnostics', 'TxtNavDiagnostics', 'NavBtnSoftware', 'TxtNavSoftware', 'NavBtnOffice', 'TxtNavOffice',
+        'NavBtnIso', 'TxtNavIso', 'NavBtnDrivers', 'TxtNavDrivers', 'NavBtnSecurity', 'TxtNavSecurity', 'NavBtnBackup', 'TxtNavBackup', 'NavBtnCmdHub', 'TxtNavCmdHub',
+        'NavBtnOffline', 'TxtNavOffline', 'NavBtnSysTools', 'TxtNavSysTools', 'NavBtnRemote', 'TxtNavRemote', 'NavBtnToolbox', 'TxtNavToolbox', 'TxtNavGrpMain', 'TxtNavGrpDeploy', 'TxtNavGrpMaint', 'TxtSidebarFooter',
+        'PageRemote', 'TxtRemoteHeader', 'TxtRemoteSubheader', 'LblRemoteMyId', 'ValRemoteMyId', 'BtnRemoteCopyId', 'TxtRemoteConnectId', 'BtnRemoteConnect', 'RemoteHome', 'RemoteSession', 'TxtRemoteThisPc', 'PillRemoteStatus', 'DotRemoteStatus', 'TxtRemoteStatus', 'TxtRemoteCopyId', 'TxtRemoteAlias', 'TxtRemoteVersion', 'TxtRemoteShareHint', 'BannerRemoteIncoming', 'TxtRemoteIncoming', 'TxtRemoteUaTitle', 'TxtRemoteUaHint', 'PwdRemoteUa', 'HintRemoteUa', 'PwdRemoteUa2', 'HintRemoteUa2', 'BtnRemoteUaSet', 'TxtRemoteUaSet', 'BtnRemoteOpenAnyDesk', 'BtnRemoteSettings', 'TxtRemoteConnectTitle', 'TxtRemoteConnectSub', 'HintRemoteConnectId', 'PwdRemoteConnect', 'HintRemoteConnectPwd', 'TxtRemoteConnect', 'BtnRemoteFileTransfer', 'TxtRemoteFileTransfer', 'ChkRemoteAutoFull', 'TxtRemoteConnectStatus', 'TxtRemoteRecentTitle', 'BtnRemoteRecentRefresh', 'LstRemoteRecent', 'TxtRemoteRecentEmpty', 'DotRemoteSession', 'TxtRemoteSessionTitle', 'TxtRemoteSessionSub', 'BtnRemoteEnd', 'TxtRemoteEnd', 'BtnRemotePopOut', 'BtnRemoteQuickAssist', 'BtnRemoteMstsc', 'BtnRemoteRdpOn', 'BtnRemoteRdpOff', 'BorderRemoteHost', 'TxtRemotePlaceholder',
+        'NavBtnPiAgent', 'TxtNavPiAgent', 'PagePiAgent', 'TxtPiHeader', 'TxtPiSubheader', 'LblPiProvider', 'CmbPiProvider', 'LblPiModel', 'TxtPiModel', 'CmbPiModels', 'BtnPiLoadModels', 'BtnPiRedetect', 'PanelPiKey', 'LblPiKey', 'TxtPiKey', 'ChkPiRemember', 'BtnPiSaveKey', 'BtnPiGetKey', 'TxtPiDetect', 'TxtPiChat', 'TxtPiPrompt', 'BtnPiSend', 'BtnPiTerminal', 'BtnPiCopy', 'BtnPiClear',
+        'PageToolbox', 'TxtToolboxHeader', 'TxtToolboxSubheader', 'TxtToolboxSearch', 'TxtToolboxCount', 'PanelToolboxCats', 'PanelToolboxCards',
+        'PageNetwork', 'PageSoftware', 'PageOffice', 'PageIso', 'PageDrivers', 'PageSecurity', 'PageBackup', 'PageCmdHub', 'PageOffline', 'PageSysTools', 'PageDiagnostics',
+        'TxtCmdHeader', 'TxtCmdSubheader', 'TxtCmdSearch', 'TxtCmdCount', 'PanelCmdCategories', 'PanelCmdCards', 'TxtCmdCustom', 'BtnCmdRunCustomPs', 'BtnCmdRunCustomCmd',
+        'TxtDrvHeader', 'TxtDrvSubheader', 'BtnDrvBackup', 'BtnDrvRestore', 'BtnDrvRefresh', 'BtnDrvDevMgr', 'GridDriversHw',
+        'TxtSecHeader', 'TxtSecSubheader', 'ValSecDefender', 'ValSecFirewall', 'ValSecBitLocker',
+        'BtnSecScan', 'BtnSecFirewall', 'BtnSecDisableStartup', 'BtnSecCreateAdmin', 'BtnSecRefresh', 'TxtSecGrpStartup', 'GridSecStartup', 'TxtSecGrpUsers', 'GridSecUsers',
+        'TxtBkpHeader', 'TxtBkpSubheader', 'BtnBkpProfile', 'BtnBkpRestorePt', 'BtnBkpAppsCsv', 'BtnBkpWifi',
+        'TxtIsoHeader', 'TxtIsoSubheader', 'LblIsoOs', 'CmbIsoOs', 'LblIsoRelease', 'CmbIsoRelease', 'BtnIsoFetchBuilds', 'LblIsoEdition', 'CmbIsoEdition', 'LblIsoLang', 'CmbIsoLang', 'LblIsoArch', 'CmbIsoArch', 'LblIsoUsb', 'CmbIsoUsb', 'BtnIsoRefreshUsb', 'BtnIsoDownload', 'BtnIsoDownloadBurn', 'BtnIsoBurnLocal', 'BtnIsoBuildCustom',
+        'TxtIsoCustomGroup', 'ChkIsoBypassWin11', 'ChkIsoSkipOobe', 'ChkIsoAutoDebloat', 'ChkIsoPostApps',
+        'LblIsoLocalUser', 'TxtIsoLocalUser', 'LblIsoLocalPass', 'TxtIsoLocalPass', 'LblIsoCompName', 'TxtIsoCompName', 'ChkIsoAutoLogon', 'BtnIsoPickApps', 'TxtIsoAppsSummary',
+        'TxtDiagHeader', 'TxtDiagSubheader', 'BtnDiagScan', 'BtnDiagAutoFix', 'BtnDiagExport', 'BtnDiagMinidump',
+        'CardDiagHealth', 'LblDiagHealth', 'ValDiagHealth', 'LblDiagBsod', 'ValDiagBsod',
+        'LblDiagHardware', 'ValDiagHardware', 'LblDiagResources', 'ValDiagResources', 'LblDiagServices', 'ValDiagServices',
+        'TxtDiagSecAlerts', 'GridDiagAlerts', 'TxtDiagSecCrashes', 'GridDiagCrashes',
+        'TxtDiagSecHardware', 'GridDiagHardware', 'TxtDiagSecProcesses', 'GridDiagProcesses',
+        'TxtAiPanelTitle', 'TxtAiModeBadge', 'TxtAiPrompt', 'TxtAiSummary', 'TxtGeminiApiKey', 'BtnAiAnalyze', 'BtnAiMarkWorked',
+        'TxtNetHeader', 'TxtNetSubheader', 'BtnNetRelease', 'TxtNetReleaseIP', 'TxtNetReleaseIPDesc',
+        'BtnNetRenew', 'TxtNetRenewIP', 'TxtNetRenewIPDesc', 'BtnNetFlush', 'TxtNetFlushDNS', 'TxtNetFlushDNSDesc',
+        'BtnNetFullReset', 'TxtNetFullReset', 'TxtNetFullResetDesc', 'BtnNetPing', 'TxtNetPingTest', 'TxtNetPingTestDesc',
+        'BtnNetAdapters', 'TxtNetOpenAdapters', 'TxtNetOpenAdaptersDesc', 'TxtNetAdaptersTitle', 'GridAdapters',
+        'TxtAppsHeader', 'TxtAppsSubheader', 'AppsWinstallPane', 'AppsCatalogTop', 'AppsCatalogScroll', 'TxtWsSearch', 'TxtWsSearchHint', 'BtnWsSearch', 'TxtWsSearchBtn', 'BtnWsStore', 'BtnWsUpgradeAll', 'LstWsNav', 'WsMiddle', 'WsBrowse', 'TxtWsTitle', 'TxtWsStatus', 'LstWsApps', 'LstWsPacks', 'BtnWsMore', 'TxtWsMore', 'WsAppView', 'BtnWsBack', 'GlyphWsBack', 'TxtWsBack', 'WsDetLetterBox', 'TxtWsDetLetter', 'ImgWsDetIcon', 'TxtWsDetName', 'TxtWsDetPublisher', 'TxtWsDetDesc', 'BtnWsDetAdd', 'GlyphWsDetAdd', 'TxtWsDetAdd', 'BtnWsDetInstall', 'BtnWsDetHome', 'BtnWsDetSite', 'TxtWsDetVersionLbl', 'CmbWsDetVersion', 'TxtWsDetCmdLbl', 'TxtWsDetCmd', 'BtnWsDetCopy', 'TxtWsDetIdLbl', 'TxtWsDetId', 'TxtWsDetLicenseLbl', 'TxtWsDetLicense', 'TxtWsDetMinOsLbl', 'TxtWsDetMinOs', 'TxtWsDetTagsLbl', 'LstWsDetTags', 'WsDetAboutCard', 'TxtWsDetAboutLbl', 'TxtWsDetAbout', 'WsPackView', 'BtnWsPackBack', 'GlyphWsPackBack', 'TxtWsPackBack', 'TxtWsPvName', 'TxtWsPvDesc', 'TxtWsPvCount', 'LstWsPackApps', 'BtnWsPvAddAll', 'TxtWsPvAddAll', 'BtnWsPvInstall', 'BtnWsPvSite', 'TxtWsPackTitle', 'TxtWsPackHint', 'LstWsPack', 'BtnWsRemove', 'BtnWsClear', 'BtnWsImport', 'BtnWsInstallPack', 'TxtWsInstallPack', 'BtnWsExport', 'BtnWsCopyCmd', 'BtnAppsSelectAll', 'BtnAppsTechPack', 'BtnAppsClearAll', 'BtnAppsInstall', 'BtnAppsBulkUninstall', 'BtnAppsDownloadOffline', 'TxtAppsSearch', 'TxtAppsSelectedCount', 'BtnAppsWinstallOpen', 'BtnAppsWinstallImport', 'BtnAppsWinstallExport',
+        'TxtAppsSysinternalsGroup', 'PanelSysinternalsApps', 'TxtAppsHardwareGroup', 'PanelHardwareApps',
+        'TxtAppsNetBootGroup', 'PanelNetBootApps', 'TxtAppsGitHubGroup', 'PanelGitHubApps', 'TxtAppsStoreGroup', 'PanelStoreApps', 'TxtAppsFreewareGroup', 'PanelFreewareApps',
+        'TxtOfficeHeader', 'TxtOfficeSubheader', 'LblOfficeVersion', 'CmbOfficeVersion', 'LblOfficeEdition', 'CmbOfficeEdition',
+        'LblOfficeLanguage', 'CmbOfficeLanguage', 'LblOfficeArch', 'CmbOfficeArch', 'LblOfficeMode', 'CmbOfficeMode', 'LblOfficeProductKey', 'TxtOfficeProductKey',
+        'BtnOfficeDeploy', 'BtnOfficePreviewXml', 'BtnOfficeScrub',
+        'TxtOfflineHeader', 'TxtOfflineSubheader', 'LblOfflinePath', 'ValOfflinePath', 'LblOfflineCount', 'ValOfflineCount',
+        'LblOfflineOfficeCache', 'ValOfflineOfficeCache', 'ChkForceOffline', 'BtnOfflineOpenFolder', 'BtnOfflineOpenOffice',
+        'BtnOfflineRescan', 'GridOfflineFiles',
+        'TxtSysHeader', 'TxtSysSubheader', 'TxtSysRepairGroup', 'BtnSysSfc', 'TxtSysSfc', 'TxtSysSfcDesc',
+        'BtnSysDism', 'TxtSysDism', 'TxtSysDismDesc', 'BtnSysDismClean', 'TxtSysDismClean', 'TxtSysDismCleanDesc',
+        'BtnSysWinUpdateReset', 'TxtSysWinUpdateReset', 'TxtSysWinUpdateResetDesc', 'BtnSysChkdsk', 'TxtSysChkdsk', 'TxtSysChkdskDesc',
+        'BtnSysClearTemp', 'TxtSysClearTemp', 'TxtSysClearTempDesc', 'BtnSysBatteryReport', 'TxtSysBatteryReport', 'TxtSysBatteryReportDesc',
+        'BtnSysUpdate', 'TxtSysUpdate', 'TxtSysUpdateDesc', 'BtnSysWinUtil', 'TxtSysWinUtil', 'TxtSysWinUtilDesc', 'BtnSysDebloatAll', 'TxtSysDebloatAll', 'TxtSysDebloatAllDesc', 'BtnSysDebloatTweaks', 'TxtSysDebloatTweaks', 'TxtSysDebloatTweaksDesc',
+        'TxtSysConsolesGroup', 'BtnSysTaskMgr', 'BtnSysDevMgmt', 'BtnSysServices', 'BtnSysDiskMgmt', 'BtnSysEventVwr',
+        'BtnSysResMon', 'BtnSysPerfMon', 'BtnSysRegedit', 'BtnSysGpedit', 'BtnSysMsinfo', 'BtnSysDxdiag', 'BtnSysMdsched', 'BtnSysControl', 'BtnSysAppWiz',
+        'TxtSysUpdatesGroup', 'TxtWuStatusBadge', 'BtnSysWuPause', 'BtnSysWuResume', 'BtnSysWuBlockDrv', 'BtnSysWuAllowDrv', 'BtnSysWuNoReboot', 'BtnSysWingetUpgrade',
+        'TxtSysPowerGroup', 'BtnSysRestart', 'BtnSysShutdown', 'BtnSysUefi', 'BtnSysAdvStartup',
+        'TxtLogHeader', 'TxtTaskTimer', 'BtnCopyLog', 'BtnExpandLog', 'BtnClearLog', 'TxtConsole', 'TxtStatus', 'TaskProgress', 'ConsoleRow', 'TaskCard', 'TxtTaskStep', 'TxtTaskTitle', 'TxtTaskPct', 'TaskBigProgress', 'TxtTaskDetail'
+    )) {
+        $controls[$name] = $window.FindName($name)
+    }
+
+    $defaultLang = if ($InitialLanguage) {
+        $InitialLanguage
+    }
+    elseif ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'he') {
+        'he'
+    }
+    else {
+        'en'
+    }
+
+    $state = [hashtable]::Synchronized(@{
+        Lang         = $defaultLang
+        Theme        = 'Dark'
+        ThemeIsLight = $false
+        Palette      = (Get-TfxThemes)['Dark'].Colors
+        ActivePage   = 0
+        ConsoleExpanded = $false
+        Strings      = $null
+        IsRunning    = $false
+        ForceOffline = $false
+        IsOnline     = $false
+        Gateway      = ''
+        AppChecks    = @()
+        OfficeCatalog = @(Get-TechFlexOfficeVersions)
+        IsoCatalog    = @(Get-WindowsIsoCatalog)
+        IsoLiveRels   = $null
+        UsbDrives     = @()
+        LastDiagReport = $null
+        LastAiResult   = $null
+        PendingAutoFixes = $null
+    })
+
+    $writeLog = {
+        param([string]$Message, [string]$Level = 'INFO')
+        $window.Dispatcher.Invoke([action]{
+            $ts = (Get-Date).ToString('HH:mm:ss')
+            if ($Level -eq 'ERROR') { $Level = 'ERR' }
+            $color = if ($state.ThemeIsLight) {
+                switch ($Level) { 'OK' { '#15803D' } 'WARN' { '#B45309' } 'ERR' { '#DC2626' } default { '#334155' } }
+            } else {
+                switch ($Level) { 'OK' { '#4ADE80' } 'WARN' { '#FBBF24' } 'ERR' { '#F87171' } default { '#CBD5E1' } }
+            }
+            $p = [System.Windows.Documents.Paragraph]::new()
+            $p.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
+            $r1 = [System.Windows.Documents.Run]::new("[$ts][$Level] ")
+            $r1.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($color)
+            $r1.FontWeight = 'Bold'
+            $r2 = [System.Windows.Documents.Run]::new($Message)
+            $r2.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($color)
+            $p.Inlines.Add($r1)
+            $p.Inlines.Add($r2)
+            $controls.TxtConsole.Document.Blocks.Add($p)
+            $controls.TxtConsole.ScrollToEnd()
+        })
+    }
+
+    $setNavHighlight = {
+        param([int]$Index)
+        $state.ActivePage = $Index
+        # The "this PC" cards (name, IPv4, MAC, Windows) belong to the main screen only.
+        if ($controls.InfoCardsRow) { $controls.InfoCardsRow.Visibility = if ($Index -eq 0) { 'Visible' } else { 'Collapsed' } }
+        # AnyDesk needs room: shrink the log panel on the Remote Support page unless the user expanded it.
+        if (-not $state.ConsoleExpanded -and $controls.ConsoleRow) { $controls.ConsoleRow.Height = [System.Windows.GridLength]::new($(if ($Index -eq 11 -and -not $state.IsRunning) { 140 } else { 250 })) }
+        if ($Index -eq 11 -and -not $state.IsRunning -and $controls.TaskCard) { $controls.TaskCard.Visibility = 'Collapsed' }
+
+        $navBtns = @($controls.NavBtnNetwork, $controls.NavBtnDiagnostics, $controls.NavBtnSoftware, $controls.NavBtnOffice, $controls.NavBtnIso, $controls.NavBtnDrivers, $controls.NavBtnSecurity, $controls.NavBtnBackup, $controls.NavBtnCmdHub, $controls.NavBtnOffline, $controls.NavBtnSysTools, $controls.NavBtnRemote, $controls.NavBtnToolbox, $controls.NavBtnPiAgent, $controls.NavBtnPro)
+        $pages = @($controls.PageNetwork, $controls.PageDiagnostics, $controls.PageSoftware, $controls.PageOffice, $controls.PageIso, $controls.PageDrivers, $controls.PageSecurity, $controls.PageBackup, $controls.PageCmdHub, $controls.PageOffline, $controls.PageSysTools, $controls.PageRemote, $controls.PageToolbox, $controls.PagePiAgent, $controls.PagePro)
+        for ($i = 0; $i -lt $navBtns.Count; $i++) {
+            $navBtns[$i].Tag = if ($i -eq $Index) { 'active' } else { $null }
+            $pages[$i].Visibility = if ($i -eq $Index) { 'Visible' } else { 'Collapsed' }
+        }
+        # Breadcrumb: "<group> > <page>" in the title bar
+        $grp = if ($Index -in 0, 1, 11, 12, 13, 14) { $controls.TxtNavGrpMain } elseif ($Index -in 2, 3, 4, 9) { $controls.TxtNavGrpDeploy } else { $controls.TxtNavGrpMaint }
+        $navTxt = @($controls.TxtNavNetwork, $controls.TxtNavDiagnostics, $controls.TxtNavSoftware, $controls.TxtNavOffice, $controls.TxtNavIso, $controls.TxtNavDrivers, $controls.TxtNavSecurity, $controls.TxtNavBackup, $controls.TxtNavCmdHub, $controls.TxtNavOffline, $controls.TxtNavSysTools, $controls.TxtNavRemote, $controls.TxtNavToolbox, $controls.TxtNavPiAgent, $controls.TxtNavPro)
+        if ($controls.TxtPageTitle) {
+            $g = "$($grp.Text)"
+            $controls.TxtPageGroup.Text = if ($g.Length -gt 1) { $g.Substring(0, 1) + $g.Substring(1).ToLowerInvariant() } else { $g }
+            $controls.TxtPageTitle.Text = $navTxt[$Index].Text
+        }
+    }
+
+    $refreshSysInfo = {
+        & $applySysInfo (Get-SystemDashboardInfo -ForceOffline:$state.ForceOffline) @(Get-ActiveAdaptersSummary)
+    }
+    $setNetworkBadge = {
+        $light = [bool]$state.ThemeIsLight
+        $bg, $bd, $fg = if ($state.ForceOffline) {
+            if ($light) { '#FEF3C7', '#F59E0B', '#92400E' } else { '#78350F', '#F59E0B', '#FDE68A' }
+        } elseif ($state.IsOnline) {
+            if ($light) { '#DCFCE7', '#22C55E', '#166534' } else { '#064E3B', '#22C55E', '#DCFCE7' }
+        } else {
+            if ($light) { '#FEE2E2', '#EF4444', '#991B1B' } else { '#7F1D1D', '#EF4444', '#FECACA' }
+        }
+        $bc2 = [System.Windows.Media.BrushConverter]::new()
+        $controls.BadgeNetwork.Background = $bc2.ConvertFromString($bg)
+        $controls.BadgeNetwork.BorderBrush = $bc2.ConvertFromString($bd)
+        $controls.DotNetwork.Fill = $bc2.ConvertFromString($bd)
+        $controls.TxtNetworkBadge.Foreground = $bc2.ConvertFromString($fg)
+    }
+    $applySysInfo = {
+        param($info, $adapters)
+        $state.IsOnline = $info.IsOnline
+        $state.Gateway = $info.Gateway
+        $controls.ValComputerName.Text = $info.ComputerName
+        $controls.ValIPv4.Text = $info.IPv4
+        $controls.ValMAC.Text = $info.MAC
+        $controls.ValWindows.Text = $info.WindowsVersion
+        $controls.ValWindows.ToolTip = $info.WindowsVersion
+
+        $s = $state.Strings
+        if ($s) {
+            $controls.TxtAdminBadge.Text = if ($info.IsAdmin) { $s.AdminBadge } else { $s.NonAdminBadge }
+            $controls.TxtNetworkBadge.Text = if ($state.ForceOffline) { $s.StatusForceOffline } elseif ($info.IsOnline) { $s.StatusOnline } else { $s.StatusOffline }
+            & $setNetworkBadge
+        }
+
+        $controls.GridAdapters.ItemsSource = @($adapters)
+    }
+
+    # Same data, gathered off the window's thread: it takes seconds (WMI, adapters, internet check), longer right
+    # after Explorer or the network restarts, and the window must keep responding meanwhile.
+    $refreshSysInfoAsync = {
+        if ($state.SysInfoBusy) { return }
+        $state.SysInfoBusy = $true
+        $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+        $ps = [powershell]::Create(); $ps.Runspace = $rs
+        $ps.AddScript({
+            param($Dir, $Off)
+            . (Join-Path $Dir 'sysinfo.ps1'); . (Join-Path $Dir 'network.ps1')
+            @{ Info = (Get-SystemDashboardInfo -ForceOffline:$Off); Adapters = @(Get-ActiveAdaptersSummary) }
+        }).AddArgument($script:ModulesDir).AddArgument([bool]$state.ForceOffline) | Out-Null
+        $h = $ps.BeginInvoke()
+        $t = [System.Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromMilliseconds(250)
+        $t.Tag = @{ PS = $ps; H = $h; RS = $rs; Start = Get-Date }
+        $t.Add_Tick({
+            param($sender, $e)
+            $g = $sender.Tag
+            if (-not $g.H.IsCompleted -and ((Get-Date) - $g.Start).TotalSeconds -lt 60) { return }
+            $sender.Stop()
+            try { if ($g.H.IsCompleted) { $r = @($g.PS.EndInvoke($g.H))[0]; if ($r -and $r.Info) { & $applySysInfo $r.Info $r.Adapters } } }
+            catch { & $writeLog "System info: $($_.Exception.Message)" 'WARN' }
+            finally { $g.PS.Dispose(); $g.RS.Dispose(); $state.SysInfoBusy = $false }
+        })
+        $t.Start()
+    }
+
+    $refreshOfflineRepo = {
+        $controls.ValOfflinePath.Text = $script:OfflineAppsDir
+        $files = @(Get-OfflineRepositorySummary -OfflineDir $script:OfflineAppsDir)
+        $controls.ValOfflineCount.Text = "$($files.Count)"
+        $controls.GridOfflineFiles.ItemsSource = $files
+
+        $officeSizeMb = 0
+        if (Test-Path -LiteralPath $script:OfflineOfficeDir) {
+            $bytes = (Get-ChildItem -LiteralPath $script:OfflineOfficeDir -File -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+            if ($bytes) { $officeSizeMb = [math]::Round($bytes / 1MB, 1) }
+        }
+        $controls.ValOfflineOfficeCache.Text = "$officeSizeMb MB"
+    }
+
+    $updateAppsSelectedCount = {
+        $cnt = @($state.AppChecks | Where-Object { $_.IsChecked -eq $true }).Count
+        if ($state.Strings) {
+            $controls.TxtAppsSelectedCount.Text = "$($state.Strings.AppsSelectedCount) $cnt"
+            $isoLabel = if ($cnt -gt 0) { "$cnt" } else { "Tech Pack" }
+            $controls.TxtIsoAppsSummary.Text = "$($state.Strings.IsoAppsSummaryPrefix) $isoLabel"
+        }
+    }
+
+    $buildAppCards = {
+        $filter = if ($controls.TxtAppsSearch.Text) { $controls.TxtAppsSearch.Text.Trim().ToLowerInvariant() } else { '' }
+        $controls.PanelSysinternalsApps.Children.Clear()
+        $controls.PanelHardwareApps.Children.Clear()
+        $controls.PanelNetBootApps.Children.Clear()
+        $controls.PanelGitHubApps.Children.Clear()
+        $controls.PanelStoreApps.Children.Clear()
+        $controls.PanelFreewareApps.Children.Clear()
+        $state.AppChecks = @()
+        if (-not $state.ContainsKey('SelectedAppIds')) {
+            $state.SelectedAppIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        }
+        $s = $state.Strings
+        $cardBg = $state.Palette.CardBg
+        $cardBd = $state.Palette.BorderBrushSubtle
+        $txtMut = $state.Palette.TextMuted
+
+        foreach ($app in (Get-TechFlexAppCatalog)) {
+            if ($app.Category -like 'Oss*') { continue }   # OSS tools live in their own side menu, not the Freeware panel
+            if ($filter -and ($app.Name.ToLowerInvariant() -notlike "*$filter*") -and ($app.WingetId.ToLowerInvariant() -notlike "*$filter*")) {
+                continue
+            }
+            $localFile = Find-OfflineInstaller -App $app -OfflineDir $script:OfflineAppsDir
+            $isLocal = [bool]$localFile
+
+            $card = [System.Windows.Controls.Border]::new()
+            $card.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString($cardBg)
+            $card.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($cardBd)
+            $card.BorderThickness = [System.Windows.Thickness]::new(1)
+            $card.CornerRadius = [System.Windows.CornerRadius]::new(12)
+            $card.Padding = [System.Windows.Thickness]::new(10, 8, 10, 8)
+            $card.Margin = [System.Windows.Thickness]::new(0, 0, 10, 10)
+            $card.Width = 275
+
+            $sp = [System.Windows.Controls.StackPanel]::new()
+            $chk = [System.Windows.Controls.CheckBox]::new()
+            $nameTb = [System.Windows.Controls.TextBlock]::new()
+            $nameTb.Text = $app.Name
+            $nameTb.FlowDirection = 'LeftToRight'
+            $nameTb.TextTrimming = 'CharacterEllipsis'
+            $chk.Content = $nameTb
+            $chk.FontWeight = 'SemiBold'
+            $chk.Tag = $app
+            $chk.IsChecked = $state.SelectedAppIds.Contains($app.Id)
+            $chk.Add_Checked({
+                param($sender, $e)
+                if ($sender.Tag -and $sender.Tag.Id) { [void]$state.SelectedAppIds.Add($sender.Tag.Id) }
+                & $updateAppsSelectedCount
+            })
+            $chk.Add_Unchecked({
+                param($sender, $e)
+                if ($sender.Tag -and $sender.Tag.Id) { [void]$state.SelectedAppIds.Remove($sender.Tag.Id) }
+                & $updateAppsSelectedCount
+            })
+
+            $meta = [System.Windows.Controls.StackPanel]::new()
+            $meta.Orientation = 'Horizontal'
+            $meta.Margin = [System.Windows.Thickness]::new(22, 4, 0, 0)
+
+            $idTxt = [System.Windows.Controls.TextBlock]::new()
+            $idTxt.Text = $app.WingetId
+            $idTxt.FontSize = 11
+            $idTxt.MaxWidth = 140
+            $idTxt.TextTrimming = 'CharacterEllipsis'
+            $idTxt.ToolTip = $app.WingetId
+            $idTxt.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($txtMut)
+            $idTxt.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+
+            $badge = [System.Windows.Controls.TextBlock]::new()
+            $badge.Text = if ($isLocal) { $s.AppsOfflineReady } else { $s.AppsOnlineOnly }
+            $badge.FontSize = 10.5
+            $badge.FontWeight = 'Bold'
+            $badge.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($(if ($isLocal) { '#16A34A' } else { '#8B7CF6' }))
+
+            $meta.Children.Add($idTxt) | Out-Null
+            $meta.Children.Add($badge) | Out-Null
+            $sp.Children.Add($chk) | Out-Null
+            $sp.Children.Add($meta) | Out-Null
+            $card.Child = $sp
+
+            $targetPanel = switch ($app.Category) {
+                'Sysinternals' { $controls.PanelSysinternalsApps }
+                'Hardware'     { $controls.PanelHardwareApps }
+                'NetBoot'      { $controls.PanelNetBootApps }
+                'GitHub'       { $controls.PanelGitHubApps }
+                'Store'        { $controls.PanelStoreApps }
+                default        { $controls.PanelFreewareApps }
+            }
+            $targetPanel.Children.Add($card) | Out-Null
+            $state.AppChecks += $chk
+        }
+        & $updateAppsSelectedCount
+    }
+
+    $populateOfficeCombos = {
+        $s = $state.Strings
+        $selVerIdx = $controls.CmbOfficeVersion.SelectedIndex
+        if ($selVerIdx -lt 0) { $selVerIdx = 0 }
+
+        $controls.CmbOfficeVersion.Items.Clear()
+        foreach ($v in $state.OfficeCatalog) {
+            $controls.CmbOfficeVersion.Items.Add($(if ($state.Lang -eq 'he') { ConvertTo-TfxBidiSafe $v.DisplayName } else { $v.DisplayName })) | Out-Null
+        }
+        $controls.CmbOfficeVersion.SelectedIndex = $selVerIdx
+
+        $controls.CmbOfficeLanguage.Items.Clear()
+        $controls.CmbOfficeLanguage.Items.Add($s.OfficeLangHe) | Out-Null
+        $controls.CmbOfficeLanguage.Items.Add($s.OfficeLangEn) | Out-Null
+        $controls.CmbOfficeLanguage.Items.Add($s.OfficeLangBoth) | Out-Null
+        $controls.CmbOfficeLanguage.SelectedIndex = if ($state.Lang -eq 'he') { 0 } else { 1 }
+
+        $controls.CmbOfficeArch.Items.Clear()
+        $controls.CmbOfficeArch.Items.Add($s.OfficeArch64) | Out-Null
+        $controls.CmbOfficeArch.Items.Add($s.OfficeArch32) | Out-Null
+        $controls.CmbOfficeArch.SelectedIndex = 0
+
+        $controls.CmbOfficeMode.Items.Clear()
+        $controls.CmbOfficeMode.Items.Add($s.OfficeModeOnline) | Out-Null
+        $controls.CmbOfficeMode.Items.Add($s.OfficeModeDownload) | Out-Null
+        $controls.CmbOfficeMode.Items.Add($s.OfficeModeOffline) | Out-Null
+        $controls.CmbOfficeMode.Items.Add($s.OfficeModeDownloadInstall) | Out-Null
+        $controls.CmbOfficeMode.SelectedIndex = 0
+    }
+
+    $controls.CmbOfficeVersion.Add_SelectionChanged({
+        $idx = $controls.CmbOfficeVersion.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $state.OfficeCatalog.Count) { return }
+        $ver = $state.OfficeCatalog[$idx]
+        $controls.CmbOfficeEdition.Items.Clear()
+        foreach ($ed in $ver.Editions) {
+            $controls.CmbOfficeEdition.Items.Add($(if ($state.Lang -eq 'he') { ConvertTo-TfxBidiSafe $ed.Name } else { $ed.Name })) | Out-Null
+        }
+        if ($controls.CmbOfficeEdition.Items.Count -gt 0) {
+            $controls.CmbOfficeEdition.SelectedIndex = 0
+        }
+    })
+
+    $applyTheme = {
+        param([string]$Theme)
+        $themes = Get-TfxThemes
+        if (-not $themes.Contains($Theme)) { $Theme = 'Dark' }
+        $state.Theme = $Theme
+        $state.ThemeIsLight = [bool]$themes[$Theme].IsLight
+        $bc = [System.Windows.Media.BrushConverter]::new()
+        $palette = $themes[$Theme].Colors
+        $state.Palette = $palette
+        if ($state.Pro -and $state.Pro.Ui -and $state.Pro.Ui.Theme -ne $Theme) { $state.Pro.Ui.Theme = $Theme; if ($proSaveUi) { & $proSaveUi } }
+        foreach ($k in $palette.Keys) {
+            $window.Resources[$k] = $bc.ConvertFromString($palette[$k])
+        }
+        if ($state.Strings) {
+            $controls.TxtThemeToggle.Text = if ($state.Lang -eq 'he') { $themes[$Theme].He } else { $themes[$Theme].En }
+            $controls.IconThemeToggle.Text = [char]0xE790
+        }
+        & $buildAppCards
+        & $setNavHighlight $state.ActivePage
+        if ($state.ActivePage -eq 12) { & $refreshToolbox }
+        if ($setNetworkBadge) { & $setNetworkBadge }
+        if ($refreshCmdGrid) { & $refreshCmdGrid }
+        if ($proRefresh) { & $proRefresh }
+        $window.UpdateLayout()
+    }
+
+    $applyLanguage = {
+        param([string]$Lang)
+        $state.Lang = $Lang
+        $s = Get-LocalizationStrings -Lang $Lang
+        $state.Strings = $s
+
+        $controls.RootGrid.FlowDirection = if (Test-TechFlexRtl $Lang $s) { 'RightToLeft' } else { 'LeftToRight' }
+        $controls.TxtConsole.FlowDirection = 'LeftToRight'
+        $window.UpdateLayout()
+
+        $controls.TxtAppTitle.Text = $s.AppTitle
+        $controls.TxtAppSubtitle.Text = $s.AppSubtitle
+        $controls.TxtVersionBadge.Text = $s.VersionBadge
+        $controls.TxtLangToggle.Text = $s.LangToggle
+
+        $controls.LblComputerName.Text = $s.SysInfoComputerName
+        $controls.LblIPv4.Text = $s.SysInfoIPv4
+        $controls.LblMAC.Text = $s.SysInfoMAC
+        $controls.LblWindows.Text = $s.SysInfoWindows
+
+        foreach ($b in @($controls.BtnCopyComputerName, $controls.BtnCopyIPv4, $controls.BtnCopyMAC, $controls.BtnCopyWindows)) { $b.ToolTip = $s.BtnCopy }
+        foreach ($b in @($controls.BtnRefreshAll1, $controls.BtnRefreshAll2, $controls.BtnRefreshAll3, $controls.BtnRefreshAll4)) { $b.ToolTip = $s.BtnRefresh }
+
+        $controls.TxtNavNetwork.Text = $s.NavNetwork
+        $controls.TxtNavDiagnostics.Text = $s.NavDiagnostics
+        $controls.TxtNavSoftware.Text = $s.NavSoftware
+        $controls.TxtNavOffice.Text = $s.NavOffice
+        $controls.TxtNavIso.Text = $s.NavIso
+        $controls.TxtNavDrivers.Text = $s.NavDrivers
+        $controls.TxtNavSecurity.Text = $s.NavSecurity
+        $controls.TxtNavBackup.Text = $s.NavBackup
+        $controls.TxtNavCmdHub.Text = $s.NavCmdHub
+        $controls.TxtNavOffline.Text = $s.NavOffline
+        $controls.TxtNavSysTools.Text = $s.NavSysTools
+        $controls.TxtNavRemote.Text = $s.NavRemote
+        $controls.TxtNavToolbox.Text = $s.NavToolbox
+        $controls.TxtNavPiAgent.Text = $s.NavPiAgent
+        $controls.TxtNavGrpMain.Text = $s.NavGrpMain
+        $controls.TxtNavGrpDeploy.Text = $s.NavGrpDeploy
+        $controls.TxtNavGrpMaint.Text = $s.NavGrpMaint
+        $controls.TxtRemoteTabAnyDesk.Text = $s.RemoteTabAnyDesk
+        $controls.TxtRemoteTabScan.Text = $s.RemoteTabScan
+        $controls.TxtRemoteMore.Text = $s.RemoteMore
+        $controls.LblScanRange.Text = $s.ScanRangeLabel
+        $controls.TxtScanStart.Text = $s.ScanStart
+        $controls.ChkScanPorts.Content = $s.ScanPorts
+        $controls.TxtScanRange.ToolTip = $s.ScanRangeHint
+        $controls.BtnScanRdp.Content = $s.ScanRdp
+        $controls.BtnScanAnyDesk.Content = $s.ScanAnyDesk
+        $controls.BtnScanShare.Content = $s.ScanShare
+        $controls.BtnScanWeb.Content = $s.ScanWeb
+        $controls.BtnScanCopy.Content = $s.ScanCopy
+        $controls.BtnScanExport.Content = $s.ScanExport
+        $scanCols = @($s.ScanColIP, $s.ScanColName, $s.ScanColKind, $s.ScanColPorts, $s.ScanColMac, $s.ScanColPing)
+        for ($ci = 0; $ci -lt 6; $ci++) { $controls.GridScan.Columns[$ci].Header = $scanCols[$ci] }
+        # Hebrew device types read right-to-left inside the (left-to-right) grid
+        $kindStyle = [System.Windows.Style]::new([System.Windows.Controls.TextBlock])
+        $kindStyle.Setters.Add([System.Windows.Setter]::new([System.Windows.FrameworkElement]::FlowDirectionProperty, [System.Windows.FlowDirection]$(if ($Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' })))
+        $kindStyle.Setters.Add([System.Windows.Setter]::new([System.Windows.FrameworkElement]::HorizontalAlignmentProperty, [System.Windows.HorizontalAlignment]::Left))
+        $kindStyle.Setters.Add([System.Windows.Setter]::new([System.Windows.Controls.TextBlock]::TextTrimmingProperty, [System.Windows.TextTrimming]::CharacterEllipsis))
+        $controls.PopRemoteMore.FlowDirection = if ($Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' }
+        $controls.GridScan.Columns[2].ElementStyle = $kindStyle
+        if ($state.ScanRows) { & $showScanResults } else { $controls.TxtScanSummary.Text = $s.ScanIdle }
+        if ($null -ne $state.ActivePage) { & $setNavHighlight $state.ActivePage }
+        $controls.TxtSidebarFooter.Text = $s.SidebarFooter
+        $controls.TxtRemoteHeader.Text = $s.RemoteHeader
+        $controls.TxtRemoteSubheader.Text = $s.RemoteSubheader
+        $controls.TxtRemoteConnect.Text = $s.RemoteConnect
+        $controls.BtnRemotePopOut.Content = $s.RemotePopOut
+        $controls.TxtRemoteFull.Text = $s.RemoteFull
+        $controls.BtnRemoteQuickAssist.Content = $s.RemoteQuickAssist
+        $controls.BtnRemoteMstsc.Content = $s.RemoteMstsc
+        $controls.BtnRemoteRdpOn.Content = $s.RemoteRdpOn
+        $controls.BtnRemoteRdpOff.Content = $s.RemoteRdpOff
+        $controls.TxtRemoteConnectId.ToolTip = $s.RemoteConnectHint
+        $controls.BtnRemoteCopyId.ToolTip = $s.BtnCopy
+        $controls.TxtRemoteStart.Text = $s.RemoteCancel
+        $controls.TxtRemoteThisPc.Text = $s.RemoteThisPc
+        $controls.TxtRemoteCopyId.Text = $s.WsCopy
+        $controls.TxtRemoteShareHint.Text = $s.RemoteShareHint
+        $controls.TxtRemoteUaTitle.Text = $s.RemoteUaTitle
+        $controls.TxtRemoteUaHint.Text = $s.RemoteUaHint
+        $controls.HintRemoteUa.Text = $s.RemoteUaPass
+        $controls.HintRemoteUa2.Text = $s.RemoteUaPass2
+        $controls.TxtRemoteUaSet.Text = $s.RemoteUaSet
+        $controls.TxtRemoteConnectTitle.Text = $s.RemoteConnectTitle
+        $controls.HintRemoteConnectPwd.Text = $s.RemotePassHint
+        $controls.TxtRemoteFileTransfer.Text = $s.RemoteFileTransfer
+        $controls.ChkRemoteAutoFull.Content = $s.RemoteAutoFull
+        $controls.TxtRemoteRecentTitle.Text = $s.RemoteRecentTitle
+        $controls.TxtRemoteRecentEmpty.Text = $s.RemoteRecentEmpty
+        $controls.BtnRemoteRecentRefresh.ToolTip = $s.RemoteRefresh
+        $controls.TxtRemoteEnd.Text = $s.RemoteEnd
+        $controls.TxtRemotePlaceholder.FlowDirection = if ($Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' }
+        foreach ($hint in @($controls.HintRemoteConnectId, $controls.HintRemoteConnectPwd, $controls.HintRemoteUa, $controls.HintRemoteUa2)) {
+            $hint.FlowDirection = if ($Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' }
+        }
+        if ($state.RemoteLangChanged) { & $state.RemoteLangChanged }
+        $controls.TxtToolboxHeader.Text = $s.ToolboxHeader
+        $controls.TxtToolboxSubheader.Text = $s.ToolboxSubheader
+        $controls.TxtToolboxSearch.ToolTip = $s.ToolboxSearchHint
+        if ($state.ActivePage -eq 12) { & $refreshToolbox }
+        $controls.TxtPiHeader.Text = $s.PiHeader
+        if ($proApplyLang) { & $proApplyLang }
+        $controls.TxtPiSubheader.Text = $s.PiSubheader
+        $controls.LblPiProvider.Text = $s.PiProvider
+        $controls.LblPiModel.Text = $s.PiModel
+        $controls.LblPiKey.Text = $s.PiKeyLabel
+        $controls.ChkPiRemember.Content = $s.PiRemember
+        $controls.ChkPiRemember.ToolTip = $s.PiRememberHint
+        $controls.BtnPiSaveKey.Content = $s.PiSaveKey
+        $controls.BtnPiGetKey.Content = $s.PiGetKey
+        $controls.BtnPiLoadModels.Content = if ($state.Pi -and $state.Pi.Loading) { $s.PiLoading } else { $s.PiLoadModels }
+        $controls.BtnPiRedetect.Content = $s.PiRedetect
+        $controls.BtnPiSend.Content = if ($state.Pi -and $state.Pi.Busy) { $s.PiThinking } else { $s.PiSend }
+        $controls.BtnPiTerminal.Content = $s.PiTerminal
+        $controls.BtnPiCopy.Content = $s.PiCopy
+        $controls.BtnPiClear.Content = $s.PiNewChat
+        $controls.TxtPiPrompt.ToolTip = $s.PiPromptHint
+        $controls.TxtPiModel.ToolTip = $s.PiModelHint
+        $controls.TxtPiChat.FlowDirection = if ($state.Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' }
+        $controls.TxtPiPrompt.FlowDirection = $controls.TxtPiChat.FlowDirection
+        if ($state.Pi -and $piRenderProviders) { & $piRenderProviders }
+
+        $controls.TxtNetHeader.Text = $s.NetHeader
+        $controls.TxtNetSubheader.Text = $s.NetSubheader
+        $controls.TxtNetReleaseIP.Text = $s.NetReleaseIP
+        $controls.TxtNetReleaseIPDesc.Text = $s.NetReleaseIPDesc
+        $controls.TxtNetRenewIP.Text = $s.NetRenewIP
+        $controls.TxtNetRenewIPDesc.Text = $s.NetRenewIPDesc
+        $controls.TxtNetFlushDNS.Text = $s.NetFlushDNS
+        $controls.TxtNetFlushDNSDesc.Text = $s.NetFlushDNSDesc
+        $controls.TxtNetFullReset.Text = $s.NetFullReset
+        $controls.TxtNetFullResetDesc.Text = $s.NetFullResetDesc
+        $controls.TxtNetPingTest.Text = $s.NetPingTest
+        $controls.TxtNetPingTestDesc.Text = $s.NetPingTestDesc
+        $controls.TxtNetOpenAdapters.Text = $s.NetOpenAdapters
+        $controls.TxtNetOpenAdaptersDesc.Text = $s.NetOpenAdaptersDesc
+        $controls.TxtNetAdaptersTitle.Text = $s.NetAdaptersTitle
+
+        $controls.TxtAppsHeader.Text = $s.AppsHeader
+        $controls.TxtAppsSubheader.Text = $s.AppsSubheader
+        $controls.BtnAppsSelectAll.Content = $s.AppsSelectAll
+        $controls.BtnAppsTechPack.Content = $s.AppsSelectTechPack
+        $controls.BtnAppsClearAll.Content = $s.AppsClearAll
+        $controls.BtnAppsInstall.Content = $s.AppsInstallSelected
+        $controls.BtnAppsBulkUninstall.Content = $s.AppsBulkUninstall
+        $controls.BtnAppsDownloadOffline.Content = $s.AppsDownloadOffline
+        $controls.BtnAppsWinstallOpen.Content = $s.AppsWinstallOpen
+        $controls.TxtWsSearchHint.Text = $s.WsSearchHint
+        $controls.TxtWsSearchBtn.Text = $s.WsSearch
+        $controls.BtnWsStore.Content = $s.WsStore
+        $controls.BtnWsUpgradeAll.Content = $s.WsUpgradeAll
+        $controls.TxtWsPackHint.Text = $s.WsPackHint
+        $controls.BtnWsRemove.Content = $s.WsRemove
+        $controls.BtnWsClear.Content = $s.WsClear
+        $controls.BtnWsImport.Content = $s.WsImport
+        $controls.TxtWsInstallPack.Text = $s.WsInstallPack
+        $controls.BtnWsExport.Content = $s.WsExport
+        $controls.BtnWsCopyCmd.Content = $s.WsCopyCmd
+        $controls.TxtWsMore.Text = $s.WsLoadMore
+        $controls.TxtWsBack.Text = $s.WsBack
+        $controls.TxtWsPackBack.Text = $s.WsBack
+        $backGlyph = if ($Lang -eq 'he') { [string][char]0xE72A } else { [string][char]0xE72B }
+        $controls.GlyphWsBack.Text = $backGlyph; $controls.GlyphWsPackBack.Text = $backGlyph
+        $controls.BtnWsDetInstall.Content = $s.WsInstallNow
+        $controls.BtnWsDetHome.Content = $s.WsHomepage
+        $controls.BtnWsDetSite.Content = $s.WsOpenSite
+        $controls.BtnWsPvSite.Content = $s.WsOpenSite
+        $controls.TxtWsDetVersionLbl.Text = $s.WsVersion
+        $controls.TxtWsDetCmdLbl.Text = $s.WsCommand
+        $controls.BtnWsDetCopy.Content = $s.WsCopy
+        $controls.TxtWsDetIdLbl.Text = $s.WsPackageId
+        $controls.TxtWsDetLicenseLbl.Text = $s.WsLicense
+        $controls.TxtWsDetMinOsLbl.Text = $s.WsMinOs
+        $controls.TxtWsDetTagsLbl.Text = $s.WsTags
+        $controls.TxtWsDetAboutLbl.Text = $s.WsAbout
+        $controls.TxtWsPvAddAll.Text = $s.WsAddAll
+        $controls.BtnWsPvInstall.Content = $s.WsInstallThisPack
+        if ($state.WsRefreshPack) { & $state.WsRefreshPack }
+        if ($state.WsLangChanged) { & $state.WsLangChanged }
+        $controls.BtnAppsWinstallImport.Content = $s.AppsWinstallImport
+        $controls.BtnAppsWinstallExport.Content = $s.AppsWinstallExport
+        $controls.TxtAppsSysinternalsGroup.Text = $s.AppsSysinternalsGroup
+        $controls.TxtAppsHardwareGroup.Text = $s.AppsHardwareGroup
+        $controls.TxtAppsNetBootGroup.Text = $s.AppsNetBootGroup
+        $controls.TxtAppsGitHubGroup.Text = $s.AppsGitHubGroup
+        $controls.TxtAppsStoreGroup.Text = $s.AppsStoreGroup
+        $controls.TxtAppsFreewareGroup.Text = $s.AppsFreewareGroup
+
+        $controls.TxtOfficeHeader.Text = $s.OfficeHeader
+        $controls.TxtOfficeSubheader.Text = $s.OfficeSubheader
+        $controls.LblOfficeVersion.Text = $s.OfficeVersionLabel
+        $controls.LblOfficeEdition.Text = $s.OfficeEditionLabel
+        $controls.LblOfficeLanguage.Text = $s.OfficeLanguageLabel
+        $controls.LblOfficeArch.Text = $s.OfficeArchLabel
+        $controls.LblOfficeMode.Text = $s.OfficeModeLabel
+        $controls.LblOfficeProductKey.Text = $s.OfficeProductKeyLabel
+        $controls.BtnOfficeDeploy.Content = $s.OfficeBtnDeploy
+        $controls.BtnOfficeScrub.Content = $s.OfficeBtnScrub
+        $controls.BtnOfficePreviewXml.Content = $s.OfficeBtnPreviewXml
+
+        $controls.TxtOfflineHeader.Text = $s.OfflineHeader
+        $controls.TxtOfflineSubheader.Text = $s.OfflineSubheader
+        $controls.LblOfflinePath.Text = $s.OfflinePathLabel
+        $controls.LblOfflineCount.Text = $s.OfflineAppsCountLabel
+        $controls.LblOfflineOfficeCache.Text = $s.OfflineOfficeCacheLabel
+        $controls.ChkForceOffline.Content = $s.OfflineForceToggle
+        $controls.BtnOfflineOpenFolder.Content = $s.OfflineBtnOpenFolder
+        $controls.BtnOfflineOpenOffice.Content = $s.OfflineBtnOpenOfficeCache
+        $controls.BtnOfflineRescan.Content = $s.OfflineBtnRescan
+
+        $controls.TxtSysHeader.Text = $s.SysHeader
+        $controls.TxtSysSubheader.Text = $s.SysSubheader
+        $controls.TxtSysRepairGroup.Text = $s.SysRepairGroup
+        $controls.TxtSysSfc.Text = $s.SysSfc
+        $controls.TxtSysSfcDesc.Text = $s.SysSfcDesc
+        $controls.TxtSysDism.Text = $s.SysDism
+        $controls.TxtSysDismDesc.Text = $s.SysDismDesc
+        $controls.TxtSysDismClean.Text = $s.SysDismClean
+        $controls.TxtSysDismCleanDesc.Text = $s.SysDismCleanDesc
+        $controls.TxtSysWinUpdateReset.Text = $s.SysWinUpdateReset
+        $controls.TxtSysWinUpdateResetDesc.Text = $s.SysWinUpdateResetDesc
+        $controls.TxtSysChkdsk.Text = $s.SysChkdsk
+        $controls.TxtSysChkdskDesc.Text = $s.SysChkdskDesc
+        $controls.TxtSysClearTemp.Text = $s.SysClearTemp
+        $controls.TxtSysClearTempDesc.Text = $s.SysClearTempDesc
+        $controls.TxtSysBatteryReport.Text = $s.SysBatteryReport
+        $controls.TxtSysBatteryReportDesc.Text = $s.SysBatteryReportDesc
+        $controls.TxtSysUpdate.Text = $s.SysUpdate
+        $controls.TxtSysUpdateDesc.Text = $s.SysUpdateDesc
+        $controls.TxtSysWinUtil.Text = $s.SysWinUtil
+        $controls.TxtSysWinUtilDesc.Text = $s.SysWinUtilDesc
+        $controls.TxtSysDebloatAll.Text = $s.SysDebloatAll
+        $controls.TxtSysDebloatAllDesc.Text = $s.SysDebloatAllDesc
+        $controls.TxtSysDebloatTweaks.Text = $s.SysDebloatTweaks
+        $controls.TxtSysDebloatTweaksDesc.Text = $s.SysDebloatTweaksDesc
+        $controls.TxtSysConsolesGroup.Text = $s.SysConsolesGroup
+        $controls.BtnSysTaskMgr.Content = $s.SysTaskMgr
+        $controls.BtnSysDevMgmt.Content = $s.SysDevMgmt
+        $controls.BtnSysServices.Content = $s.SysServices
+        $controls.BtnSysDiskMgmt.Content = $s.SysDiskMgmt
+        $controls.BtnSysEventVwr.Content = $s.SysEventVwr
+        $controls.BtnSysResMon.Content = $s.SysResMon
+        $controls.BtnSysPerfMon.Content = $s.SysPerfMon
+        $controls.BtnSysRegedit.Content = $s.SysRegedit
+        $controls.BtnSysGpedit.Content = $s.SysGpedit
+        $controls.BtnSysMsinfo.Content = $s.SysMsinfo
+        $controls.BtnSysDxdiag.Content = $s.SysDxdiag
+        $controls.BtnSysMdsched.Content = $s.SysMdsched
+        $controls.BtnSysControl.Content = $s.SysControl
+        $controls.BtnSysAppWiz.Content = $s.SysAppWiz
+        $controls.TxtSysUpdatesGroup.Text = $s.SysUpdatesGroup
+        $controls.BtnSysWuPause.Content = $s.SysWuPause
+        $controls.BtnSysWuResume.Content = $s.SysWuResume
+        $controls.BtnSysWuBlockDrv.Content = $s.SysWuBlockDrivers
+        $controls.BtnSysWuAllowDrv.Content = $s.SysWuAllowDrivers
+        $controls.BtnSysWuNoReboot.Content = $s.SysWuNoReboot
+        $controls.BtnSysWingetUpgrade.Content = $s.SysWingetUpgrade
+        $controls.TxtSysPowerGroup.Text = $s.SysPowerGroup
+        $controls.BtnSysRestart.Content = $s.SysRestart
+        $controls.BtnSysShutdown.Content = $s.SysShutdown
+        $controls.BtnSysUefi.Content = $s.SysUefi
+        $controls.BtnSysAdvStartup.Content = $s.SysAdvStartup
+
+        $controls.TxtIsoHeader.Text = $s.IsoHeader
+        $controls.TxtIsoSubheader.Text = $s.IsoSubheader
+        $controls.LblIsoOs.Text = $s.IsoOsLabel
+        $controls.LblIsoRelease.Text = $s.IsoReleaseLabel
+        $controls.LblIsoEdition.Text = $s.IsoEditionLabel
+        $controls.BtnIsoFetchBuilds.Content = $s.IsoBtnFetchBuilds
+        $controls.LblIsoLang.Text = $s.IsoLangLabel
+        $controls.LblIsoArch.Text = $s.IsoArchLabel
+        $controls.LblIsoUsb.Text = $s.IsoUsbLabel
+        $controls.BtnIsoRefreshUsb.Content = $s.IsoBtnRefreshUsb
+        $controls.BtnIsoDownload.Content = $s.IsoBtnDownload
+        $controls.BtnIsoDownloadBurn.Content = $s.IsoBtnDownloadBurn
+        $controls.BtnIsoBurnLocal.Content = $s.IsoBtnBurnLocal
+        $controls.BtnIsoBuildCustom.Content = $s.IsoBtnBuildCustom
+        $controls.TxtIsoCustomGroup.Text = $s.IsoCustomGroup
+        $controls.ChkIsoBypassWin11.Content = $s.IsoBypassWin11
+        $controls.ChkIsoSkipOobe.Content = $s.IsoSkipOobe
+        $controls.ChkIsoAutoDebloat.Content = $s.IsoAutoDebloat
+        $controls.ChkIsoPostApps.Content = $s.IsoPostApps
+        $controls.LblIsoLocalUser.Text = $s.IsoLocalUserLabel
+        $controls.LblIsoLocalPass.Text = $s.IsoLocalPassLabel
+        $controls.LblIsoCompName.Text = $s.IsoCompNameLabel
+        $controls.ChkIsoAutoLogon.Content = $s.IsoAutoLogon
+        $controls.BtnIsoPickApps.Content = $s.IsoBtnPickApps
+
+        if ($controls.CmbIsoOs.Items.Count -eq 0) {
+            foreach ($isoItem in $state.IsoCatalog) { $controls.CmbIsoOs.Items.Add($isoItem.Name) | Out-Null }
+            $controls.CmbIsoOs.SelectedIndex = 0
+            foreach ($l in @('English', 'Hebrew', 'English International')) { $controls.CmbIsoLang.Items.Add($l) | Out-Null }
+            $controls.CmbIsoLang.SelectedIndex = if ($Lang -eq 'he') { 1 } else { 0 }
+            foreach ($a in @('x64', 'ARM64', 'x86')) { $controls.CmbIsoArch.Items.Add($a) | Out-Null }
+            $controls.CmbIsoArch.SelectedIndex = 0
+        }
+
+        $controls.TxtDrvHeader.Text = $s.DrvHeader
+        $controls.TxtDrvSubheader.Text = $s.DrvSubheader
+        $controls.BtnDrvBackup.Content = $s.DrvBtnBackup
+        $controls.BtnDrvRestore.Content = $s.DrvBtnRestore
+        $controls.BtnDrvRefresh.Content = $s.DrvBtnRefresh
+        $controls.BtnDrvDevMgr.Content = $s.DrvBtnDevMgr
+        $controls.CmbIsoRelease.ToolTip = $s.IsoArchiveHint
+
+        $controls.TxtSecHeader.Text = $s.SecHeader
+        $controls.TxtSecSubheader.Text = $s.SecSubheader
+        $controls.BtnSecScan.Content = $s.SecBtnScan
+        $controls.BtnSecFirewall.Content = $s.SecBtnFirewall
+        $controls.BtnSecDisableStartup.Content = $s.SecBtnDisableStartup
+        $controls.BtnSecCreateAdmin.Content = $s.SecBtnCreateAdmin
+        $controls.BtnSecRefresh.Content = $s.SecBtnRefresh
+        $controls.TxtSecGrpStartup.Text = $s.SecGrpStartup
+        $controls.TxtSecGrpUsers.Text = $s.SecGrpUsers
+
+        $controls.TxtBkpHeader.Text = $s.BkpHeader
+        $controls.TxtBkpSubheader.Text = $s.BkpSubheader
+        $controls.BtnBkpProfile.Content = $s.BkpBtnProfile
+        $controls.BtnBkpRestorePt.Content = $s.BkpBtnRestorePt
+        $controls.BtnBkpAppsCsv.Content = $s.BkpBtnAppsCsv
+        $controls.BtnBkpWifi.Content = $s.BkpBtnWifi
+
+        $controls.TxtCmdHeader.Text = $s.CmdHeader
+        $controls.TxtCmdSubheader.Text = $s.CmdSubheader
+        $controls.BtnCmdRunCustomPs.Content = $s.CmdBtnRunCustomPs
+        $controls.BtnCmdRunCustomCmd.Content = $s.CmdBtnRunCustomCmd
+        $controls.TxtCmdCustom.ToolTip = $s.CmdCustomPlaceholder
+        $controls.TxtCmdSearch.ToolTip = $s.AppsSearchPlaceholder
+
+        $controls.TxtLogHeader.Text = $s.LogHeader
+        $controls.BtnCopyLog.Content = $s.LogCopy
+        $controls.BtnExpandLog.Content = if ($state.ConsoleExpanded) { $s.LogCollapse } else { $s.LogExpand }
+        $controls.BtnClearLog.Content = $s.LogClear
+        if (-not $state.IsRunning) { $controls.TxtStatus.Text = $s.StatusReady }
+
+        $controls.TxtDiagHeader.Text = $s.DiagHeader
+        $controls.TxtDiagSubheader.Text = $s.DiagSubheader
+        $controls.BtnDiagScan.Content = $s.DiagBtnScan
+        $controls.BtnDiagAutoFix.Content = $s.DiagBtnAutoFix
+        $controls.BtnDiagExport.Content = $s.DiagBtnExport
+        $controls.BtnDiagMinidump.Content = $s.DiagBtnMinidump
+        $controls.LblDiagHealth.Text = $s.DiagKpiHealth
+        $controls.LblDiagBsod.Text = $s.DiagKpiBsod
+        $controls.LblDiagHardware.Text = $s.DiagKpiHardware
+        $controls.LblDiagResources.Text = $s.DiagKpiResources
+        $controls.LblDiagServices.Text = $s.DiagKpiServices
+        $controls.TxtDiagSecAlerts.Text = $s.DiagSecAlerts
+        $controls.TxtDiagSecCrashes.Text = $s.DiagSecCrashes
+        $controls.TxtDiagSecHardware.Text = $s.DiagSecHardware
+        $controls.TxtDiagSecProcesses.Text = $s.DiagSecProcesses
+        $controls.TxtAiPanelTitle.Text = $s.AiPanelTitle
+        $controls.BtnAiAnalyze.Content = $s.AiBtnAnalyze
+        $controls.BtnAiMarkWorked.Content = $s.AiBtnMarkWorked
+        $controls.TxtAiPrompt.ToolTip = $s.AiPromptPlaceholder
+        $controls.TxtGeminiApiKey.ToolTip = $s.AiGeminiKeyPlaceholder
+        if (-not $state.LastAiResult) { $controls.TxtAiSummary.Text = $s.AiDefaultText }
+
+        $controls.TxtAppsSearch.ToolTip = $s.AppsSearchPlaceholder
+        $thm = (Get-TfxThemes)[$state.Theme]; if ($thm) { $controls.TxtThemeToggle.Text = if ($state.Lang -eq 'he') { $thm.He } else { $thm.En } }
+        & $populateOfficeCombos
+        & $buildAppCards
+        & $refreshSysInfo
+        & $refreshOfflineRepo
+    }
+
+    # Async Runspace executor so UI never freezes
+    # Applies what the running task queued (log lines, stage, progress). Runs on the window's own thread.
+    $taskLogBrushes = @{ Dark = @{}; Light = @{} }
+    foreach ($k in @{ OK = '#4ADE80'; WARN = '#FBBF24'; ERR = '#F87171'; INFO = '#C3C7D4' }.GetEnumerator()) {
+        $b = [System.Windows.Media.BrushConverter]::new().ConvertFromString($k.Value); $b.Freeze(); $taskLogBrushes.Dark[$k.Key] = $b
+    }
+    foreach ($k in @{ OK = '#15803D'; WARN = '#B45309'; ERR = '#DC2626'; INFO = '#334155' }.GetEnumerator()) {
+        $b = [System.Windows.Media.BrushConverter]::new().ConvertFromString($k.Value); $b.Freeze(); $taskLogBrushes.Light[$k.Key] = $b
+    }
+    $drainTaskUi = {
+        $qu = $state.TaskUi
+        if (-not $qu) { return }
+        $it = $null; $added = $false; $lastMsg = $null
+        while ($qu.TryDequeue([ref]$it)) {
+            switch ($it.K) {
+                'log' {
+                    $lvl = $it.Lvl
+                    $brushSet = if ($state.ThemeIsLight) { $taskLogBrushes.Light } else { $taskLogBrushes.Dark }
+                    $brush = if ($brushSet.ContainsKey($lvl)) { $brushSet[$lvl] } else { $brushSet['INFO'] }
+                    $p = [System.Windows.Documents.Paragraph]::new()
+                    $p.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
+                    $r1 = [System.Windows.Documents.Run]::new("[$($it.Ts)][$lvl] "); $r1.Foreground = $brush; $r1.FontWeight = 'Bold'
+                    $r2 = [System.Windows.Documents.Run]::new($it.Msg); $r2.Foreground = $brush
+                    $p.Inlines.Add($r1); $p.Inlines.Add($r2)
+                    $controls.TxtConsole.Document.Blocks.Add($p)
+                    $added = $true; $lastMsg = $it.Msg.Trim()
+                    if ($lvl -eq 'ERR') { $state.TaskHadError = $true; $state.TaskLastError = ($it.Msg.Trim() -replace '^Unhandled error:\s*', '') }
+                    if (-not $state.TaskHasStage -and $lvl -ne 'ERR') { $controls.TxtTaskTitle.Text = $it.Msg.Trim() }
+                }
+                'stage' {
+                    $state.TaskHasStage = $true
+                    $state.ProgSample = $null
+                    $controls.TxtTaskStep.Text = $(if ($it.Total -gt 1) { $state.Strings.TaskStep -f $it.Step, $it.Total } else { '' })
+                    $controls.TxtTaskTitle.Text = $it.Title
+                    $controls.TxtTaskPct.Text = ''
+                    $controls.TxtTaskDetail.Text = ''
+                    $controls.TaskBigProgress.IsIndeterminate = $true
+                }
+                'prog' {
+                    if ($it.Pct -ge 0) {
+                        $controls.TaskBigProgress.IsIndeterminate = $false
+                        $controls.TaskBigProgress.Value = $it.Pct
+                        $controls.TaskProgress.IsIndeterminate = $false
+                        $controls.TaskProgress.Value = $it.Pct
+                        $controls.TxtTaskPct.Text = "$($it.Pct)%"
+                    }
+                    $controls.TxtTaskDetail.Text = $it.Detail
+                }
+            }
+        }
+        if ($added) {
+            $blocks = $controls.TxtConsole.Document.Blocks
+            while ($blocks.Count -gt 1500) { $blocks.Remove($blocks.FirstBlock) }
+            $controls.TxtConsole.ScrollToEnd()
+            $controls.TxtStatus.Text = $lastMsg
+        }
+    }
+    $finishTaskUi = {
+        & $drainTaskUi
+        $state.IsRunning = $false
+        $controls.TaskProgress.IsIndeterminate = $false
+        $controls.TaskProgress.Value = 0
+        $controls.TxtStatus.Text = $state.Strings.StatusReady
+        $controls.TaskBigProgress.IsIndeterminate = $false
+        $controls.TxtTaskStep.Text = ''
+        $controls.TxtTaskPct.Text = ''
+        if ($state.TaskHadError) {
+            $controls.TxtTaskTitle.Text = $state.Strings.TaskFailed
+            $controls.TxtTaskDetail.FlowDirection = 'LeftToRight'
+            $controls.TxtTaskDetail.Text = [string]$state.TaskLastError
+            $controls.TaskBigProgress.Value = 0
+            $controls.TaskCard.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#DC2626')
+        } else {
+            $controls.TxtTaskTitle.Text = $state.Strings.TaskDone
+            $controls.TaskBigProgress.Value = 100
+            $controls.TaskCard.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#16A34A')
+        }
+    }
+
+    $startAsyncTask = {
+        param([scriptblock]$WorkScript, [hashtable]$Params = @{})
+        if ($state.IsRunning) {
+            $busyTask = [string]$controls.TxtTaskTitle.Text
+            [System.Windows.MessageBox]::Show(($state.Strings.TaskBusy -f $busyTask), $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+
+        $state.IsRunning = $true
+        $controls.TxtStatus.Text = $state.Strings.StatusRunning
+        $controls.TaskProgress.IsIndeterminate = $true
+        $state.TaskHasStage = $false
+        $state.TaskHadError = $false
+        $state.TaskLastError = ''
+        $state.ProgSample = $null
+        # The task thread only queues what the window should show; the task timer below applies it.
+        # (Dispatcher.Invoke with a scriptblock from the task runspace cost ~250 ms of frozen window per line.)
+        $state.TaskUi = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+        $state.ProgLastPost = [datetime]::MinValue
+        $controls.TaskCard.Visibility = 'Visible'
+        if (-not $state.ConsoleExpanded -and $controls.ConsoleRow.Height.Value -lt 250) { $controls.ConsoleRow.Height = [System.Windows.GridLength]::new(250) }
+        $controls.TaskCard.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($state.Palette.BorderStrong)
+        $controls.TxtTaskStep.Text = ''
+        $controls.TxtTaskTitle.Text = $state.Strings.TaskWorking
+        $controls.TxtTaskPct.Text = ''
+        $controls.TxtTaskDetail.Text = ''
+        $controls.TxtTaskDetail.ClearValue([System.Windows.FrameworkElement]::FlowDirectionProperty)
+        $controls.TaskBigProgress.IsIndeterminate = $true
+        $taskStartedAt = Get-Date
+        $controls.TxtTaskTimer.Text = '00:00'
+
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.ApartmentState = 'STA'
+        $rs.ThreadOptions = 'ReuseThread'
+        $rs.Open()
+        $rs.SessionStateProxy.SetVariable('SyncState', $state)
+        $rs.SessionStateProxy.SetVariable('SyncWindow', $window)
+        $rs.SessionStateProxy.SetVariable('SyncControls', $controls)
+        $rs.SessionStateProxy.SetVariable('ModulesDir', $script:ModulesDir)
+        $rs.SessionStateProxy.SetVariable('AppRoot', $script:AppRoot)
+        $rs.SessionStateProxy.SetVariable('OfflineAppsDir', $script:OfflineAppsDir)
+        $rs.SessionStateProxy.SetVariable('OfflineOfficeDir', $script:OfflineOfficeDir)
+        $rs.SessionStateProxy.SetVariable('OfflineIsoDir', $script:OfflineIsoDir)
+        $rs.SessionStateProxy.SetVariable('TaskParams', $Params)
+
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+
+        $wrapper = {
+            . (Join-Path $ModulesDir 'sysinfo.ps1')
+            . (Join-Path $ModulesDir 'network.ps1')
+            . (Join-Path $ModulesDir 'apps.ps1')
+            . (Join-Path $ModulesDir 'office.ps1')
+            . (Join-Path $ModulesDir 'sysutils.ps1')
+            . (Join-Path $ModulesDir 'diagnostics.ps1')
+            . (Join-Path $ModulesDir 'ai_agent.ps1')
+            . (Join-Path $ModulesDir 'autorepair.ps1')
+            . (Join-Path $ModulesDir 'iso.ps1')
+            . (Join-Path $ModulesDir 'debloat.ps1')
+            . (Join-Path $ModulesDir 'drivers.ps1')
+            . (Join-Path $ModulesDir 'security.ps1')
+            . (Join-Path $ModulesDir 'backup.ps1')
+            . (Join-Path $ModulesDir 'updates.ps1')
+            . (Join-Path $ModulesDir 'cmdhub.ps1')
+            . (Join-Path $ModulesDir 'remote.ps1')
+            . (Join-Path $ModulesDir 'toolbox.ps1')
+            . (Join-Path $ModulesDir 'netscan.ps1')
+
+            $logCb = {
+                param([string]$Msg, [string]$Lvl = 'INFO')
+                if ($Lvl -eq 'ERROR') { $Lvl = 'ERR' }
+                $SyncState.TaskUi.Enqueue(@{ K = 'log'; Msg = [string]$Msg; Lvl = $Lvl; Ts = (Get-Date).ToString('HH:mm:ss') })
+            }
+
+            # Plain-language progress card hooks (modules call Write-TaskStage / Save-UrlToFile reports here).
+            $fmtSize = {
+                param([double]$Bytes)
+                # Hebrew units keep the line purely right-to-left (WPF ignores Unicode embedding marks).
+                $he = ($SyncState.Lang -eq 'he')
+                if ($Bytes -ge 1GB) { "{0:N2} $(if ($he) { 'ג״ב' } else { 'GB' })" -f ($Bytes / 1GB) } else { "{0:N0} $(if ($he) { 'מ״ב' } else { 'MB' })" -f ($Bytes / 1MB) }
+            }
+            $TechFlexStageCb = {
+                param([int]$Step, [int]$Total, [string]$En, [string]$He)
+                if ($SyncWindow.Dispatcher.HasShutdownStarted) { return }
+                # Built here, not inside Dispatcher.Invoke: a scriptblock evaluator run on the UI thread would deadlock this runspace.
+                $stageTitle = if ($SyncState.Lang -eq 'he' -and $He) { [regex]::Replace(($He -replace '\s*\([A-Za-z][^()]*\)', ''), '[A-Za-z0-9][A-Za-z0-9 .()\-/]*[A-Za-z0-9)]', { param($m) [string][char]0x202A + $m.Value + [char]0x202C }) + [char]0x200F } else { $En }
+                $SyncState.TaskUi.Enqueue(@{ K = 'stage'; Step = $Step; Total = $Total; Title = $stageTitle })
+            }
+            $TechFlexProgressCb = {
+                param([string]$Label, [int64]$Read, [int64]$Total)
+                if ($SyncWindow.Dispatcher.HasShutdownStarted) { return }
+                $now = Get-Date
+                if (($now - $SyncState.ProgLastPost).TotalMilliseconds -lt 200 -and $Read -lt $Total) { return }
+                $SyncState.ProgLastPost = $now
+                $s0 = $SyncState.ProgSample
+                if (-not $s0 -or $s0.Label -ne $Label -or $Read -lt $s0.Bytes) { $SyncState.ProgSample = @{ Label = $Label; Time = $now; Bytes = $Read; Speed = 0.0 }; $s0 = $SyncState.ProgSample }
+                $dt = ($now - $s0.Time).TotalSeconds
+                if ($dt -ge 2) {
+                    $inst = ($Read - $s0.Bytes) / $dt
+                    $speed = if ($s0.Speed -gt 0) { 0.6 * $s0.Speed + 0.4 * $inst } else { $inst }
+                    $SyncState.ProgSample = @{ Label = $Label; Time = $now; Bytes = $Read; Speed = $speed }
+                }
+                $speedNow = $SyncState.ProgSample.Speed
+                $S = $SyncState.Strings
+                $parts = @()
+                $parts += $(if ($Total -gt 0) { $S.TaskOf -f (& $fmtSize $Read), (& $fmtSize $Total) } else { & $fmtSize $Read })
+                if ($speedNow -gt 0) {
+                    $parts += ("{0:N1} $(if ($SyncState.Lang -eq 'he') { 'מ״ב לשנייה' } else { 'MB/s' })" -f ($speedNow / 1MB))
+                    if ($Total -gt 0) {
+                        $left = [math]::Max(0, ($Total - $Read) / $speedNow)
+                        $leftTxt = if ($left -ge 90) { $S.TaskMin -f [math]::Ceiling($left / 60) } else { $S.TaskSec -f [math]::Ceiling($left) }
+                        $parts += ($S.TaskLeft -f $leftTxt)
+                    }
+                }
+                $detail = $parts -join '   ·   '
+                $pct = if ($Total -gt 0) { [math]::Min(100, [math]::Floor($Read * 100 / $Total)) } else { -1 }
+                $SyncState.TaskUi.Enqueue(@{ K = 'prog'; Pct = $pct; Detail = $detail })
+            }
+
+            try {
+                & ([scriptblock]::Create($TaskParams.ScriptBody))
+            }
+            catch {
+                & $logCb "Unhandled error: $($_.Exception.Message)" 'ERR'
+            }
+        }
+
+        $Params['ScriptBody'] = $WorkScript.ToString()
+        $ps.AddScript($wrapper.ToString()) | Out-Null
+        $handle = $ps.BeginInvoke()
+
+        $timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromMilliseconds(200)
+        $timer.Tag = @{ PS = $ps; Handle = $handle; RS = $rs; Started = $taskStartedAt }
+        $timer.Add_Tick({
+            param($sender, $e)
+            $tag = $sender.Tag
+            $elapsed = (Get-Date) - $tag.Started
+            $controls.TxtTaskTimer.Text = '{0:mm\:ss}' -f $elapsed
+            & $drainTaskUi
+            if ($tag.Handle.IsCompleted) {
+                $sender.Stop()
+                $controls.TxtTaskTimer.Text = ''
+                try { $tag.PS.EndInvoke($tag.Handle) } catch { $state.TaskUi.Enqueue(@{ K = 'log'; Msg = "Unhandled error: $($_.Exception.Message)"; Lvl = 'ERR'; Ts = (Get-Date).ToString('HH:mm:ss') }) }
+                & $finishTaskUi
+                $tag.PS.Dispose()
+                $tag.RS.Dispose()
+                & $refreshSysInfoAsync
+                & $refreshOfflineRepo
+                if ($controls.AppsCatalogScroll.Visibility -eq 'Visible') { & $buildAppCards }   # the old catalog is hidden
+                if ($state.LastDiagReport) { & $renderDiagnostics $state.LastDiagReport }
+                if ($state.LastAiResult) { & $renderAiResult $state.LastAiResult }
+                if ($state.IsoLiveRels -and $state.IsoLiveRels.Count -gt 0) {
+                    $controls.CmbIsoRelease.Items.Clear()
+                    foreach ($r in $state.IsoLiveRels) { $controls.CmbIsoRelease.Items.Add($r) | Out-Null }
+                    $controls.CmbIsoRelease.SelectedIndex = 0
+                    & $writeLog "Loaded $($state.IsoLiveRels.Count) live release(s) from Microsoft." 'OK'
+                    $state.IsoLiveRels = $null
+                }
+                if ($state.ScanNew) {
+                    $state.ScanNew = $false
+                    & $showScanResults
+                    if ($state.ActivePage -eq 11) { & $setNavHighlight 11 }
+                }
+                if ($null -ne $state.PendingAutoFixes) {
+                    $fixesToRun = @($state.PendingAutoFixes)
+                    $state.PendingAutoFixes = $null
+                    $s = $state.Strings
+                    if ($fixesToRun.Count -eq 0) {
+                        [System.Windows.MessageBox]::Show($s.AutoFixNoneFound, $s.AutoFixTitle, 'OK', 'Information') | Out-Null
+                    }
+                    else {
+                        $listLines = for ($idx = 0; $idx -lt $fixesToRun.Count; $idx++) {
+                            $txt = if ($state.Lang -eq 'he') { $fixesToRun[$idx].TitleHe } else { $fixesToRun[$idx].TitleEn }
+                            "$($idx + 1). $txt"
+                        }
+                        $msg = $s.AutoFixConfirmHeader + ($listLines -join "`n") + $s.AutoFixConfirmFooter
+                        if ([System.Windows.MessageBox]::Show($msg, $s.AutoFixTitle, 'YesNo', 'Question') -eq 'Yes') {
+                            $langNow = $state.Lang
+                            & $startAsyncTask {
+                                Invoke-AutoFixPlan -Fixes $TaskParams.Fixes -LogCallback $logCb
+                                $rep2 = Invoke-DeepSystemDiagnostics -LogCallback $logCb
+                                $aiRes2 = Invoke-AiDiagnosticAgent -AppRoot $AppRoot -Report $rep2 -Lang $TaskParams.Lang -SaveToHistory $true -LogCallback $logCb
+                                $SyncState.LastDiagReport = $rep2; $SyncState.LastAiResult = $aiRes2
+                            } @{ Fixes = $fixesToRun; Lang = $langNow }
+                        }
+                    }
+                }
+            }
+        })
+        $timer.Start()
+    }
+
+    $renderDiagnostics = {
+        param([psobject]$Report)
+        if (-not $Report) { return }
+        $state.LastDiagReport = $Report
+        $controls.ValDiagHealth.Text = "$($Report.Score)/100 ($($Report.Verdict))"
+        $healthColor = switch ($Report.Verdict) {
+            'HEALTHY'  { '#4ADE80' }
+            'WARNING'  { '#FBBF24' }
+            default    { '#F87171' }
+        }
+        $controls.ValDiagHealth.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($healthColor)
+        $controls.CardDiagHealth.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($healthColor)
+
+        $controls.ValDiagBsod.Text = "$($Report.DumpCount) Dumps | $($Report.BugCheckCount) BSOD | $($Report.KP41Count) KP41"
+        $controls.ValDiagHardware.Text = "Disks: $($Report.DiskStatus) | Faults: $($Report.DeviceFaults)"
+        $controls.ValDiagResources.Text = "CPU $($Report.CpuLoadPct)% | RAM $($Report.RamUsedPct)% ($($Report.RamTotalGb)GB)"
+        $rebText = if ($Report.RebootPending) { 'Reboot Pending' } else { 'No Reboot' }
+        $controls.ValDiagServices.Text = "$($Report.StoppedAutoSvc) Stopped | $rebText"
+
+        $controls.GridDiagAlerts.ItemsSource = @($Report.Alerts)
+        $controls.GridDiagCrashes.ItemsSource = @($Report.Crashes)
+        $controls.GridDiagHardware.ItemsSource = @($Report.Hardware)
+        $controls.GridDiagProcesses.ItemsSource = @($Report.Processes)
+    }
+
+    $renderAiResult = {
+        param([psobject]$AiRes)
+        if (-not $AiRes) { return }
+        $state.LastAiResult = $AiRes
+        $controls.TxtAiModeBadge.Text = "[$($AiRes.Mode) | Scans: $($AiRes.HistoryCount)]"
+        $controls.TxtAiSummary.Text = $AiRes.SummaryText
+    }
+
+    # Get-Disk takes about half a second: read the USB drives on a background thread.
+    $refreshUsbList = {
+        param([switch]$Announce)
+        if ($state.UsbLoading) { return }
+        $state.UsbLoading = $true
+        $bg = [powershell]::Create()
+        # Pass the function as it is defined now, so a replaced one (tests, screenshots) is used too.
+        $bg.AddScript({ param($fn) ${function:Get-ConnectedUsbDrives} = [scriptblock]::Create($fn); , @(Get-ConnectedUsbDrives) }).AddArgument([string]${function:Get-ConnectedUsbDrives}) | Out-Null
+        $bgTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $bgTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+        $bgTimer.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke(); Announce = [bool]$Announce }
+        $bgTimer.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            $drives = @()
+            try { $drives = @($tg.PS.EndInvoke($tg.Handle)); if ($drives.Count -eq 1 -and $drives[0] -is [array]) { $drives = @($drives[0]) } } catch { }
+            $tg.PS.Dispose()
+            $drives = @($drives | Where-Object { $_ })
+            $state.UsbDrives = $drives
+            $prev = "$($controls.CmbIsoUsb.SelectedItem)"
+            $controls.CmbIsoUsb.Items.Clear()
+            foreach ($d in $drives) { $controls.CmbIsoUsb.Items.Add($d.Display) | Out-Null }
+            if ($controls.CmbIsoUsb.Items.Count -gt 0) { $i = $controls.CmbIsoUsb.Items.IndexOf($prev); $controls.CmbIsoUsb.SelectedIndex = [math]::Max(0, $i) }
+            $state.UsbLoading = $false
+            if ($tg.Announce) { & $writeLog "USB list refreshed ($($drives.Count) drive(s))." 'INFO' }
+        })
+        $bgTimer.Start()
+    }
+
+    # Runs in its own background runspace (not the shared task slot) so the window never freezes
+    # and the page loads even while a long task such as an ISO download is running.
+    $refreshDriversHw = {
+        if ($state.DrvLoading) { return }
+        $state.DrvLoading = $true
+        $controls.BtnDrvRefresh.IsEnabled = $false
+        $controls.GridDriversHw.ItemsSource = @([PSCustomObject]@{ Category = '...'; Component = $state.Strings.DrvLoading; Value = '' })
+        $bg = [powershell]::Create()
+        $bg.AddScript({ param($m) . (Join-Path $m 'drivers.ps1'); @(Get-FullHardwareInventory) }).AddArgument($script:ModulesDir) | Out-Null
+        $bgTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $bgTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+        $bgTimer.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke() }
+        $bgTimer.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            $rows = @()
+            try { $rows = @($tg.PS.EndInvoke($tg.Handle)) } catch { & $writeLog "Hardware inventory failed: $($_.Exception.Message)" 'ERR' }
+            $tg.PS.Dispose()
+            if (-not ($rows | Where-Object { $_.Category -eq 'Problem' })) {
+                $rows += [PSCustomObject]@{ Category = 'Drivers'; Component = $state.Strings.DrvProblemsNone; Value = 'OK' }
+            }
+            $controls.GridDriversHw.ItemsSource = $rows
+            $controls.BtnDrvRefresh.IsEnabled = $true
+            $state.DrvLoading = $false
+        })
+        $bgTimer.Start()
+    }
+
+    # Background runspace: loading the Defender / firewall / BitLocker modules takes ~7 s and used to freeze the window.
+    $refreshSecurityTab = {
+        if ($state.SecLoading) { return }
+        $state.SecLoading = $true
+        foreach ($v in $controls.ValSecDefender, $controls.ValSecFirewall, $controls.ValSecBitLocker) { $v.Text = '...' }
+        $bg = [powershell]::Create()
+        $bg.AddScript({
+            param($m)
+            . (Join-Path $m 'security.ps1')
+            @{ Sec = Get-SecurityStatusSummary; Startup = @(Get-StartupEntries); Users = @(Get-LocalUsersOverview) }
+        }).AddArgument($script:ModulesDir) | Out-Null
+        $bgTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $bgTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+        $bgTimer.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke() }
+        $bgTimer.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            try {
+                $r = @($tg.PS.EndInvoke($tg.Handle))[0]
+                $controls.ValSecDefender.Text = $r.Sec.Defender
+                $controls.ValSecFirewall.Text = $r.Sec.Firewall
+                $controls.ValSecBitLocker.Text = $r.Sec.BitLocker
+                $controls.GridSecStartup.ItemsSource = @($r.Startup)
+                $controls.GridSecUsers.ItemsSource = @($r.Users)
+            }
+            catch { & $writeLog "Security status failed: $($_.Exception.Message)" 'ERR' }
+            $tg.PS.Dispose()
+            $state.SecLoading = $false
+        })
+        $bgTimer.Start()
+    }
+
+    # Navigation Events
+    $controls.NavBtnNetwork.Add_Click({ & $setNavHighlight 0 })
+    $controls.NavBtnDiagnostics.Add_Click({ & $setNavHighlight 1 })
+    $controls.NavBtnSoftware.Add_Click({ & $setNavHighlight 2; & $setAppsTab })
+    $controls.NavBtnOffice.Add_Click({ & $setNavHighlight 3 })
+    $controls.NavBtnIso.Add_Click({ & $setNavHighlight 4; & $refreshUsbList })
+    $controls.NavBtnDrivers.Add_Click({ & $setNavHighlight 5; if (-not $state.DriversLoaded) { $state.DriversLoaded = $true; & $refreshDriversHw } })
+    $controls.NavBtnSecurity.Add_Click({ & $setNavHighlight 6; if (-not $state.SecurityLoaded) { $state.SecurityLoaded = $true; & $refreshSecurityTab } })
+    $state.CmdCategory = 'All'
+    # One Segoe MDL2 glyph and colour per command category (pills and cards).
+    $cmdCatLook = @{
+        'All' = @(0xE71D, '#8B7CF6'); 'Network & DNS' = @(0xE968, '#3B82F6'); 'System & Hardware' = @(0xE7F4, '#06B6D4')
+        'Repair & Disk' = @(0xE90F, '#F59E0B'); 'Processes & Services' = @(0xE912, '#A855F7'); 'Event Logs & Updates' = @(0xE895, '#10B981')
+        'Security & Firewall' = @(0xEA18, '#EF4444'); 'Packages & PowerShell' = @(0xE7B8, '#0EA5E9'); 'Wi-Fi' = @(0xE701, '#3B82F6')
+        'Storage & Files' = @(0xEDA2, '#F97316'); 'Users & Accounts' = @(0xE716, '#EC4899'); 'Domain & Enterprise' = @(0xE821, '#6366F1')
+        'Remote & RDP' = @(0xE8AF, '#14B8A6'); 'Power & Battery' = @(0xE83F, '#84CC16'); 'Printers' = @(0xE749, '#64748B')
+        'Office & Apps' = @(0xE8A5, '#F97316'); 'Registry' = @(0xE943, '#8B5CF6'); 'Windows Settings' = @(0xE713, '#0EA5E9')
+        'Tweaks & Explorer' = @(0xEC50, '#EAB308'); 'Files & Text' = @(0xE70F, '#22C55E'); 'WSL & Virtualization' = @(0xEC7A, '#F43F5E')
+        'Display & Audio' = @(0xE767, '#D946EF'); 'Performance & Diagnostics' = @(0xE9D9, '#10B981')
+        'All PowerShell commands' = @(0xE756, '#38BDF8'); 'All CMD commands' = @(0xE756, '#FBBF24')
+    }
+    $cmdLook = { param([string]$Cat) $l = $cmdCatLook[$Cat]; if ($l) { $l } else { @(0xE756, '#8B7CF6') } }
+    $cmdCardWidth = {
+        $sv = $controls.PanelCmdCards.Parent
+        $w = if ($sv -and $sv.ActualWidth -gt 100) { $sv.ActualWidth - 18 } else { 860 }
+        $n = [math]::Max(1, [math]::Floor($w / 380))
+        [math]::Floor($w / $n) - 11   # each card also has a 10px right margin
+    }
+    $controls.PanelCmdCards.Parent.Add_SizeChanged({
+        $cw = & $cmdCardWidth
+        foreach ($c in $controls.PanelCmdCards.Children) { if ($c -is [System.Windows.Controls.Border]) { $c.Width = $cw } }
+    })
+    $refreshCmdGrid = {
+        $bc = [System.Windows.Media.BrushConverter]::new()
+        # The catalog is read once (and again when the installed commands arrive), not on every visit.
+        if (-not $state.CmdAll -or $state.CmdAllInstalled -ne [bool]$state.CmdInstalledLoaded) {
+            $state.CmdAll = if ($state.CmdInstalledLoaded) { @(Get-TechFlexCommandCatalog -IncludeInstalled) } else { @(Get-TechFlexCommandCatalog) }
+            $state.CmdAllInstalled = [bool]$state.CmdInstalledLoaded
+        }
+        $all = $state.CmdAll
+        if (-not $state.CmdInstalledLoaded -and -not $state.CmdInstalledQueued) {
+            # Scanning every PowerShell cmdlet and System32 program takes seconds: a background runspace does it.
+            $state.CmdInstalledQueued = $true
+            & $writeLog 'CMD Hub: indexing every PowerShell and CMD command on this PC...' 'INFO'
+            $bg = [powershell]::Create()
+            $bg.AddScript({ param($m) . (Join-Path $m 'cmdhub.ps1'); , @(Get-TechFlexInstalledCommands) }).AddArgument($script:ModulesDir) | Out-Null
+            $bgTimer = [System.Windows.Threading.DispatcherTimer]::new()
+            $bgTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+            $bgTimer.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke() }
+            $bgTimer.Add_Tick({
+                param($sender, $e)
+                $tg = $sender.Tag
+                if (-not $tg.Handle.IsCompleted) { return }
+                $sender.Stop()
+                try {
+                    $list = @($tg.PS.EndInvoke($tg.Handle))
+                    if ($list.Count -eq 1 -and $list[0] -is [array]) { $list = @($list[0]) }
+                    Set-TechFlexInstalledCommands -List $list
+                    & $writeLog "CMD Hub: $($list.Count) installed commands added." 'OK'
+                } catch { & $writeLog "CMD Hub: indexing failed: $($_.Exception.Message)" 'WARN' }
+                $tg.PS.Dispose()
+                $state.CmdInstalledLoaded = $true
+                if ($state.ActivePage -eq 8) { & $refreshCmdGrid }
+            })
+            $bgTimer.Start()
+        }
+        # Coming back to the page with nothing changed: keep the cards that are already there.
+        $gridKey = '{0}|{1}|{2}|{3}|{4}' -f $state.CmdCategory, $controls.TxtCmdSearch.Text, $all.Count, $state.Theme, $state.Lang
+        if ($state.CmdGridKey -eq $gridKey -and $controls.PanelCmdCards.Children.Count -gt 0) { return }
+        $state.CmdGridKey = $gridKey
+        $cats = @('All') + @($all | Select-Object -ExpandProperty Category -Unique)
+        $controls.PanelCmdCategories.Children.Clear()
+        foreach ($cName in $cats) {
+            $isAct = ($state.CmdCategory -eq $cName)
+            $pill = [System.Windows.Controls.Button]::new()
+            $pill.Style = $window.FindResource('FluentButton')
+            $look = & $cmdLook $cName
+            $pc = [System.Windows.Controls.StackPanel]::new(); $pc.Orientation = 'Horizontal'
+            $pg = [System.Windows.Controls.TextBlock]::new(); $pg.Text = [string][char]$look[0]; $pg.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+            $pg.FontSize = 12; $pg.VerticalAlignment = 'Center'; $pg.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+            $pg.Foreground = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentOnText } else { $look[1] }))
+            $pt = [System.Windows.Controls.TextBlock]::new(); $pt.Text = $cName; $pt.VerticalAlignment = 'Center'
+            $pc.Children.Add($pg) | Out-Null; $pc.Children.Add($pt) | Out-Null
+            $pill.Content = $pc
+            $pill.Padding = [System.Windows.Thickness]::new(10, 4, 10, 4)
+            $pill.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
+            $pill.FontSize = 11.5
+            $pill.FontWeight = if ($isAct) { 'Bold' } else { 'SemiBold' }
+            $pill.Foreground = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentOnText } else { $state.Palette.NavText }))
+            $pill.Background = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentStrong } else { $state.Palette.PillBg }))
+            $pill.BorderBrush = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentStrong } else { $state.Palette.BorderBrushSubtle }))
+            $pill.BorderThickness = [System.Windows.Thickness]::new(1)
+            $pill.Cursor = [System.Windows.Input.Cursors]::Hand
+            $pill.Tag = $cName
+            $pill.Add_Click({
+                param($sender, $e)
+                $state.CmdCategory = [string]$sender.Tag
+                & $refreshCmdGrid
+            })
+            $controls.PanelCmdCategories.Children.Add($pill) | Out-Null
+        }
+
+        $q = if ($controls.TxtCmdSearch.Text) { $controls.TxtCmdSearch.Text.Trim().ToLowerInvariant() } else { '' }
+        $filtered = @($all | Where-Object {
+            ($state.CmdCategory -eq 'All' -or $_.Category -eq $state.CmdCategory) -and
+            (-not $q -or $_.Command.ToLowerInvariant().Contains($q) -or $_.Description.ToLowerInvariant().Contains($q) -or $_.Category.ToLowerInvariant().Contains($q))
+        })
+        $controls.TxtCmdCount.Text = "$($filtered.Count) / $($all.Count)"
+        # Thousands of cards would freeze WPF: show the first part and ask to search for the rest.
+        $cmdShowMax = 90
+        $cmdHidden = $filtered.Count - $cmdShowMax
+        if ($cmdHidden -gt 0) { $filtered = @($filtered | Select-Object -First $cmdShowMax) }
+        # Same cards as now (e.g. the installed commands just arrived at the end of the list): only the "more" note changes.
+        $cardsKey = '{0}|{1}|{2}|{3}' -f $state.Theme, $state.Lang, (($filtered | ForEach-Object { $_.Command }) -join "`n"), $cmdHidden
+        if ($state.CmdCardsKey -eq $cardsKey -and $controls.PanelCmdCards.Children.Count -gt 0) { return }
+        $cardsSame = $state.CmdCardsKey -and $state.CmdCardsKey.StartsWith(('{0}|{1}|{2}|' -f $state.Theme, $state.Lang, (($filtered | ForEach-Object { $_.Command }) -join "`n")))
+        $state.CmdCardsKey = $cardsKey
+        if ($cardsSame -and $controls.PanelCmdCards.Children.Count -gt 0) {
+            $last = $controls.PanelCmdCards.Children[$controls.PanelCmdCards.Children.Count - 1]
+            if ($last -is [System.Windows.Controls.TextBlock] -and $cmdHidden -gt 0) {
+                $last.Text = ([regex]'\d+').Replace($last.Text, "$cmdHidden", 1)
+                return
+            }
+        }
+        $controls.PanelCmdCards.Children.Clear()
+
+        $cardBg = $bc.ConvertFromString($($state.Palette.CardBg))
+        $cardBd = $bc.ConvertFromString($($state.Palette.BorderBrushSubtle))
+        $txtPri = $bc.ConvertFromString($($state.Palette.TextPrimary))
+        $txtMut = $bc.ConvertFromString($($state.Palette.TextMuted))
+        $cardW = & $cmdCardWidth
+
+        foreach ($item in $filtered) {
+            $card = [System.Windows.Controls.Border]::new()
+            $card.Background = $cardBg
+            $card.BorderBrush = $cardBd
+            $card.BorderThickness = [System.Windows.Thickness]::new(1)
+            $card.CornerRadius = [System.Windows.CornerRadius]::new(12)
+            $card.Padding = [System.Windows.Thickness]::new(12, 10, 12, 10)
+            $card.Margin = [System.Windows.Thickness]::new(0, 0, 10, 10)
+            $card.Width = $cardW
+
+            $stack = [System.Windows.Controls.StackPanel]::new()
+            $topGrid = [System.Windows.Controls.Grid]::new()
+            $col0 = [System.Windows.Controls.ColumnDefinition]::new(); $col0.Width = [System.Windows.GridLength]::new(1, 'Star')
+            $col1 = [System.Windows.Controls.ColumnDefinition]::new(); $col1.Width = 'Auto'
+            $topGrid.ColumnDefinitions.Add($col0)
+            $topGrid.ColumnDefinitions.Add($col1)
+
+            $metaPanel = [System.Windows.Controls.StackPanel]::new()
+            $metaPanel.Orientation = 'Horizontal'
+            $metaPanel.VerticalAlignment = 'Center'
+            $badge = [System.Windows.Controls.Border]::new()
+            $isPs = ($item.Type -eq 'PowerShell')
+            $badge.Background = $bc.ConvertFromString($(if ($state.ThemeIsLight) { if ($isPs) { '#E0F2FE' } else { '#FEF3C7' } } elseif ($isPs) { '#0C4A6E' } else { '#451A03' }))
+            $badge.CornerRadius = [System.Windows.CornerRadius]::new(4)
+            $badge.Padding = [System.Windows.Thickness]::new(6, 2, 6, 2)
+            $badge.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+            $bTxt = [System.Windows.Controls.TextBlock]::new()
+            $bTxt.Text = if ($isPs) { 'PS' } else { 'CMD' }
+            $bTxt.FontSize = 10
+            $bTxt.FontWeight = 'Bold'
+            $bTxt.Foreground = $bc.ConvertFromString($(if ($state.ThemeIsLight) { if ($isPs) { '#0369A1' } else { '#92400E' } } elseif ($isPs) { '#38BDF8' } else { '#FBBF24' }))
+            $badge.Child = $bTxt
+
+            $catTxt = [System.Windows.Controls.TextBlock]::new()
+            $catTxt.Text = $item.Category
+            $catTxt.FontSize = 11
+            $catTxt.Foreground = $txtMut
+            $catTxt.VerticalAlignment = 'Center'
+            $metaPanel.Children.Add($badge) | Out-Null
+            $metaPanel.Children.Add($catTxt) | Out-Null
+            [System.Windows.Controls.Grid]::SetColumn($metaPanel, 0)
+
+            $actPanel = [System.Windows.Controls.StackPanel]::new()
+            $actPanel.Orientation = 'Horizontal'
+            $btnRun = [System.Windows.Controls.Button]::new()
+            $btnRun.Style = $window.FindResource('FluentButton')
+            $btnRun.Content = if ($item.Opens) { 'Open' } elseif ($item.HelpOnly) { 'Help' } else { 'Run' }
+            $btnRun.Padding = [System.Windows.Thickness]::new(10, 3, 10, 3)
+            $btnRun.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+            $btnRun.FontSize = 11
+            $btnRun.FontWeight = 'SemiBold'
+            $btnRun.Foreground = $bc.ConvertFromString('#FFFFFF')
+            $btnRun.Background = $bc.ConvertFromString('#6D5BF5')
+            $btnRun.BorderThickness = [System.Windows.Thickness]::new(0)
+            $btnRun.Cursor = [System.Windows.Input.Cursors]::Hand
+            $btnRun.Tag = $item
+            $btnRun.Add_Click({
+                param($sender, $e)
+                $it = $sender.Tag
+                if ($it.Opens) {
+                    try { Start-Process -FilePath $it.Command; & $writeLog "Opened: $($it.Command)" 'OK' } catch { & $writeLog "Could not open $($it.Command): $($_.Exception.Message)" 'ERR' }
+                    return
+                }
+                $runText = $it.Command
+                if ($it.HelpOnly) {
+                    $runText = if ($it.Type -eq 'PowerShell') { "Get-Help $($it.Command) -Full" }
+                               else { "$($it.Command) /?" }
+                }
+                & $showCommandOutputWindow -ShellType $it.Type -CommandText $runText
+            })
+
+            $btnCopy = [System.Windows.Controls.Button]::new()
+            $btnCopy.Style = $window.FindResource('FluentButton')
+            $btnCopy.Content = 'Copy'
+            $btnCopy.Padding = [System.Windows.Thickness]::new(8, 3, 8, 3)
+            $btnCopy.FontSize = 11
+            $btnCopy.Foreground = $txtPri
+            $btnCopy.Background = $bc.ConvertFromString($($state.Palette.PillBg))
+            $btnCopy.BorderBrush = $cardBd
+            $btnCopy.BorderThickness = [System.Windows.Thickness]::new(1)
+            $btnCopy.Cursor = [System.Windows.Input.Cursors]::Hand
+            $btnCopy.Tag = $item.Command
+            $btnCopy.Add_Click({
+                param($sender, $e)
+                $cmdStr = [string]$sender.Tag
+                $controls.TxtCmdCustom.Text = $cmdStr
+                if (& $setClipboardSafe $cmdStr) { & $writeLog "$($state.Strings.CopiedMsg): $cmdStr" 'OK' }
+            })
+            $actPanel.Children.Add($btnRun) | Out-Null
+            $actPanel.Children.Add($btnCopy) | Out-Null
+            [System.Windows.Controls.Grid]::SetColumn($actPanel, 1)
+
+            $topGrid.Children.Add($metaPanel) | Out-Null
+            $topGrid.Children.Add($actPanel) | Out-Null
+
+            $cmdTxt = [System.Windows.Controls.TextBlock]::new()
+            $cmdTxt.Text = $item.Command
+            $cmdTxt.FontFamily = [System.Windows.Media.FontFamily]::new('Consolas')
+            $cmdTxt.FontSize = 12.5
+            $cmdTxt.FontWeight = 'Bold'
+            $cmdTxt.Foreground = $txtPri
+            $cmdTxt.FlowDirection = 'LeftToRight'
+            $cmdTxt.TextWrapping = 'Wrap'
+            $cmdTxt.Margin = [System.Windows.Thickness]::new(0, 6, 0, 3)
+
+            $descTxt = [System.Windows.Controls.TextBlock]::new()
+            $descTxt.Text = $item.Description
+            $descTxt.FontSize = 11.5
+            $descTxt.Foreground = $txtMut
+            $descTxt.TextWrapping = 'Wrap'
+
+            # Cool per-command icon (matched on what the command does), shown in a
+            # gradient tile beside the card and inline right next to the command text.
+            $cmdIcon = Get-TechFlexCommandIcon -Command ([string]$item.Command) -Category ([string]$item.Category) -Type ([string]$item.Type) -Description ([string]$item.Description)
+            $cmdRow = [System.Windows.Controls.StackPanel]::new()
+            $cmdRow.Orientation = 'Horizontal'
+            $cmdRow.FlowDirection = 'LeftToRight'
+            $cmdRow.Margin = [System.Windows.Thickness]::new(0, 6, 0, 3)
+            $cmdIco = [System.Windows.Controls.TextBlock]::new()
+            $cmdIco.Text = $cmdIcon.Icon
+            $cmdIco.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI Emoji')
+            $cmdIco.FontSize = 15
+            $cmdIco.VerticalAlignment = 'Center'
+            $cmdIco.Margin = [System.Windows.Thickness]::new(0, 0, 7, 0)
+            $cmdTxt.Margin = [System.Windows.Thickness]::new(0, 0, 0, 0)
+            $cmdTxt.VerticalAlignment = 'Center'
+            $cmdRow.Children.Add($cmdIco) | Out-Null
+            $cmdRow.Children.Add($cmdTxt) | Out-Null
+            $stack.Children.Add($topGrid) | Out-Null
+            $stack.Children.Add($cmdRow) | Out-Null
+            $stack.Children.Add($descTxt) | Out-Null
+            $tileCol = [System.Windows.Media.Color]$([System.Windows.Media.ColorConverter]::ConvertFromString($cmdIcon.Color))
+            $tile = [System.Windows.Controls.Border]::new()
+            $tile.Width = 42; $tile.Height = 42; $tile.CornerRadius = [System.Windows.CornerRadius]::new(12)
+            $tile.VerticalAlignment = 'Top'; $tile.Margin = [System.Windows.Thickness]::new(0, 2, 12, 0)
+            $grad = [System.Windows.Media.LinearGradientBrush]::new()
+            $grad.StartPoint = [System.Windows.Point]::new(0, 0); $grad.EndPoint = [System.Windows.Point]::new(1, 1)
+            $grad.GradientStops.Add([System.Windows.Media.GradientStop]::new([System.Windows.Media.Color]::FromArgb(88, $tileCol.R, $tileCol.G, $tileCol.B), 0))
+            $grad.GradientStops.Add([System.Windows.Media.GradientStop]::new([System.Windows.Media.Color]::FromArgb(28, $tileCol.R, $tileCol.G, $tileCol.B), 1))
+            $tile.Background = $grad
+            $tile.BorderBrush = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromArgb(130, $tileCol.R, $tileCol.G, $tileCol.B))
+            $tile.BorderThickness = [System.Windows.Thickness]::new(1)
+            $tg = [System.Windows.Controls.TextBlock]::new(); $tg.Text = $cmdIcon.Icon
+            $tg.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI Emoji'); $tg.FontSize = 21
+            $tg.HorizontalAlignment = 'Center'; $tg.VerticalAlignment = 'Center'
+            $tile.Child = $tg
+            $row = [System.Windows.Controls.DockPanel]::new()
+            [System.Windows.Controls.DockPanel]::SetDock($tile, 'Left')
+            $row.Children.Add($tile) | Out-Null
+            $row.Children.Add($stack) | Out-Null
+            $card.Child = $row
+            $controls.PanelCmdCards.Children.Add($card) | Out-Null
+        }
+        if ($cmdHidden -gt 0) {
+            $more = [System.Windows.Controls.TextBlock]::new()
+            $more.Text = if ($state.Lang -eq 'he') { "ועוד $cmdHidden פקודות. חפשו או בחרו קטגוריה כדי לראות אותן." } else { "$cmdHidden more commands. Search or pick a category to see them." }
+            $more.FontSize = 13
+            $more.FontWeight = 'SemiBold'
+            $more.Foreground = $txtMut
+            $more.Margin = [System.Windows.Thickness]::new(4, 8, 4, 16)
+            $more.Width = 850
+            $more.TextWrapping = 'Wrap'
+            $controls.PanelCmdCards.Children.Add($more) | Out-Null
+        }
+    }
+
+    $showCommandOutputWindow = {
+        param([string]$ShellType, [string]$CommandText)
+        $isLight = [bool]$state.ThemeIsLight
+        $wBg = $state.Palette.BgPrimary
+        $wSurf = $state.Palette.BgSurface
+        $wTxt = $state.Palette.TextPrimary
+        $wBrd = $state.Palette.BorderBrushSubtle
+        $badgeBg = if ($isLight) { if ($ShellType -eq 'PowerShell') { '#E0F2FE' } else { '#FEF3C7' } } elseif ($ShellType -eq 'PowerShell') { '#0C4A6E' } else { '#451A03' }
+        $badgeFg = if ($isLight) { if ($ShellType -eq 'PowerShell') { '#0369A1' } else { '#92400E' } } elseif ($ShellType -eq 'PowerShell') { '#38BDF8' } else { '#FBBF24' }
+        $wConsole = $state.Palette.BgConsoleInner
+        $popStatusFg = if ($isLight) { '#0369A1' } else { '#38BDF8' }
+        $escCmd = [System.Security.SecurityElement]::Escape($CommandText)
+
+        $popXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TechFlex Output - [$ShellType] $escCmd" Height="640" Width="960"
+        WindowStartupLocation="CenterOwner" Background="$wBg" Foreground="$wTxt">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Background="$wSurf" BorderBrush="$wBrd" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="$badgeBg" CornerRadius="5" Padding="8,3" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <TextBlock Text="$ShellType" FontWeight="Bold" FontSize="11.5" Foreground="$badgeFg"/>
+                </Border>
+                <TextBlock Grid.Column="1" Text="$escCmd" FontFamily="Consolas" FontSize="13.5" FontWeight="Bold" Foreground="$wTxt" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="PopStatus" Grid.Column="2" Text="Running..." FontSize="12" Foreground="$popStatusFg" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,0"/>
+            </Grid>
+        </Border>
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="260"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Filter:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="$wTxt"/>
+            <TextBox x:Name="PopFilter" Grid.Column="1" Height="28" Background="$wSurf" Foreground="$wTxt" BorderBrush="$wBrd" BorderThickness="1" Padding="6,4" VerticalContentAlignment="Center"/>
+            <Button x:Name="PopCopy" Grid.Column="3" Content="Copy Output" Padding="12,5" Margin="0,0,6,0" Background="$wSurf" Foreground="$wTxt" BorderBrush="$wBrd" BorderThickness="1"/>
+            <Button x:Name="PopSave" Grid.Column="4" Content="Save .TXT" Padding="12,5" Margin="0,0,6,0" Background="#0284C7" Foreground="#FFFFFF" BorderThickness="0"/>
+            <Button x:Name="PopClose" Grid.Column="5" Content="Close" Padding="12,5" Background="$wSurf" Foreground="$wTxt" BorderBrush="$wBrd" BorderThickness="1"/>
+        </Grid>
+        <TextBox x:Name="PopOut" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" FontSize="12.5" Background="$wConsole" Foreground="$wTxt"
+                 BorderBrush="$wBrd" BorderThickness="1" Padding="10"/>
+    </Grid>
+</Window>
+"@
+        $popWin = [Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new(([xml]$popXaml))))
+        $popWin.Owner = $window
+        $pStatus = $popWin.FindName('PopStatus')
+        $pFilter = $popWin.FindName('PopFilter')
+        $pOut = $popWin.FindName('PopOut')
+        $pCopy = $popWin.FindName('PopCopy')
+        $pSave = $popWin.FindName('PopSave')
+        $pClose = $popWin.FindName('PopClose')
+
+        $popLines = [System.Collections.Generic.List[string]]::new()
+        $renderPop = {
+            $q = if ($pFilter.Text) { $pFilter.Text.Trim().ToLowerInvariant() } else { '' }
+            if ($q) {
+                $pOut.Text = ($popLines | Where-Object { $_.ToLowerInvariant().Contains($q) }) -join "`r`n"
+            } else {
+                $pOut.Text = $popLines -join "`r`n"
+            }
+            $pOut.ScrollToEnd()
+        }
+        $pFilter.Add_TextChanged($renderPop)
+        $pCopy.Add_Click({ & $setClipboardSafe $pOut.Text | Out-Null })
+        $pSave.Add_Click({
+            $sd = [System.Windows.Forms.SaveFileDialog]::new()
+            try {
+                $sd.Filter = 'Text Files (*.txt)|*.txt'
+                $sd.FileName = "TechFlex-Command-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
+                if ($sd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                    [System.IO.File]::WriteAllText($sd.FileName, $pOut.Text, [System.Text.UTF8Encoding]::new($true))
+                }
+            } finally { $sd.Dispose() }
+        })
+        $pClose.Add_Click({ $popWin.Close() })
+
+        $popWin.Show()
+
+        if (-not $script:CmdPopPool) {
+            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+            $script:CmdPopPool = [runspacefactory]::CreateRunspacePool(1, 4, $iss, $Host)
+            $script:CmdPopPool.ApartmentState = 'MTA'
+            $script:CmdPopPool.Open()
+        }
+
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $script:CmdPopPool
+        # The background runspace only queues text lines. A timer on this window's own thread
+        # moves them to the screen (WPF controls must not be touched from another thread).
+        $popQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+        $popState = [hashtable]::Synchronized(@{ Done = $false })
+        [void]$ps.AddScript({
+            param($Queue, $State, $CmdText, $ShellTyp)
+            try {
+                if ($ShellTyp -eq 'CMD') {
+                    $psi = [System.Diagnostics.ProcessStartInfo]::new('cmd.exe', "/c $CmdText")
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $proc = [System.Diagnostics.Process]::Start($psi)
+                    $errTask = $proc.StandardError.ReadToEndAsync()
+                    while (-not $proc.StandardOutput.EndOfStream) {
+                        $ln = ($proc.StandardOutput.ReadLine() -replace "`0", '').TrimEnd()
+                        if ($ln) { $Queue.Enqueue($ln) }
+                    }
+                    $err = $errTask.GetAwaiter().GetResult()
+                    $proc.WaitForExit()
+                    foreach ($eLn in ($err -split "`r?`n")) {
+                        $t = $eLn.TrimEnd()
+                        if ($t) { $Queue.Enqueue("[WARN] $t") }
+                    }
+                    $State.ExitCode = $proc.ExitCode
+                }
+                else {
+                    $sb = [scriptblock]::Create($CmdText)
+                    # One Out-String for the whole stream: Format-Table/List output breaks when formatted object by object.
+                    & $sb 2>&1 | ForEach-Object {
+                        if ($_ -is [System.Management.Automation.ErrorRecord]) { $Queue.Enqueue("[ERR] $($_.Exception.Message)") } else { $_ }
+                    } | Out-String -Stream -Width 250 | ForEach-Object {
+                        $t = "$_".TrimEnd()
+                        if ($t) { $Queue.Enqueue($t) }
+                    }
+                }
+            }
+            catch { $Queue.Enqueue("[ERR] $($_.Exception.Message)") }
+            finally { $State.Done = $true }
+        }).AddArgument($popQueue).AddArgument($popState).AddArgument($CommandText).AddArgument($ShellType)
+
+        $popTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $popTimer.Interval = [TimeSpan]::FromMilliseconds(80)
+        $popTimer.Add_Tick({
+            $new = [System.Collections.Generic.List[string]]::new()
+            $line = $null
+            while ($new.Count -lt 2000 -and $popQueue.TryDequeue([ref]$line)) { $new.Add($line) }
+            if ($new.Count -gt 0) {
+                $popLines.AddRange($new)
+                $q = if ($pFilter.Text) { $pFilter.Text.Trim().ToLowerInvariant() } else { '' }
+                $show = if ($q) { @($new | Where-Object { $_.ToLowerInvariant().Contains($q) }) } else { $new }
+                if ($show.Count -gt 0) { $pOut.AppendText(($show -join "`r`n") + "`r`n"); $pOut.ScrollToEnd() }
+            }
+            elseif ($popState.Done) {
+                $popTimer.Stop()
+                $pStatus.Text = 'Completed'
+                $pStatus.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($(if ($state.ThemeIsLight) { '#15803D' } else { '#4ADE80' }))
+            }
+        }.GetNewClosure())
+        $popTimer.Start()
+
+        $ar = $ps.BeginInvoke()
+        $popWin.Add_Closed({
+            try { $popTimer.Stop() } catch { }
+            try { if (-not $popState.Done) { $ps.Stop() } } catch { }
+            try { $ps.Dispose() } catch { }
+        }.GetNewClosure())
+        & $writeLog "[$ShellType] Opened output window for: $CommandText" 'INFO'
+    }
+
+    $controls.TxtCmdSearch.Add_TextChanged($refreshCmdGrid)
+    $controls.BtnCmdRunCustomPs.Add_Click({
+        $txt = $controls.TxtCmdCustom.Text.Trim()
+        if (-not $txt) { return }
+        & $showCommandOutputWindow -ShellType 'PowerShell' -CommandText $txt
+    })
+    $controls.BtnCmdRunCustomCmd.Add_Click({
+        $txt = $controls.TxtCmdCustom.Text.Trim()
+        if (-not $txt) { return }
+        & $showCommandOutputWindow -ShellType 'CMD' -CommandText $txt
+    })
+
+    $controls.NavBtnBackup.Add_Click({ & $setNavHighlight 7 })
+    $controls.NavBtnCmdHub.Add_Click({ & $setNavHighlight 8; & $refreshCmdGrid })
+    $controls.NavBtnOffline.Add_Click({ & $setNavHighlight 9; & $refreshOfflineRepo })
+    $controls.NavBtnSysTools.Add_Click({ & $setNavHighlight 10; & $refreshWuStatus })
+
+    # Drivers & Hardware Events
+    $controls.BtnDrvRefresh.Add_Click({ & $refreshDriversHw })
+    $controls.BtnDrvDevMgr.Add_Click({ Start-Process 'devmgmt.msc' })
+    $controls.BtnDrvBackup.Add_Click({
+        $fbd = [System.Windows.Forms.FolderBrowserDialog]::new()
+        if ($fbd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $dest = Join-Path $fbd.SelectedPath ("Drivers-$($env:COMPUTERNAME)-$(Get-Date -Format 'yyyyMMdd')")
+        & $startAsyncTask { Invoke-BackupAllDrivers -DestinationDir $TaskParams.Dest -LogCallback $logCb } @{ Dest = $dest }
+    })
+    $controls.BtnDrvRestore.Add_Click({
+        $fbd = [System.Windows.Forms.FolderBrowserDialog]::new()
+        if ($fbd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $src = $fbd.SelectedPath
+        & $startAsyncTask { Invoke-RestoreDriversFromFolder -SourceDir $TaskParams.Src -LogCallback $logCb } @{ Src = $src }
+    })
+
+    # Security, Startup & Users Events
+    $controls.BtnSecRefresh.Add_Click({ & $refreshSecurityTab; & $writeLog 'Security & Startup overview refreshed.' 'OK' })
+    $controls.BtnSecScan.Add_Click({ & $startAsyncTask { Invoke-DefenderQuickScan -LogCallback $logCb } })
+    $controls.BtnSecFirewall.Add_Click({ & $startAsyncTask { Enable-AllFirewallProfiles -LogCallback $logCb }; & $refreshSecurityTab })
+    $controls.BtnSecDisableStartup.Add_Click({
+        $sel = $controls.GridSecStartup.SelectedItem
+        if (-not $sel) { return }
+        Remove-StartupEntry -Entry $sel -LogCallback $writeLog | Out-Null
+        & $refreshSecurityTab
+    })
+    $controls.BtnSecCreateAdmin.Add_Click({
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $u = [Microsoft.VisualBasic.Interaction]::InputBox('Enter new local Admin username:', $state.Strings.AppTitle, 'TechAdmin')
+        if ([string]::IsNullOrWhiteSpace($u)) { return }
+        $p = [Microsoft.VisualBasic.Interaction]::InputBox('Enter password (leave blank for none):', $state.Strings.AppTitle, '')
+        New-TechFlexLocalAdmin -Username $u.Trim() -Password $p -LogCallback $writeLog | Out-Null
+        & $refreshSecurityTab
+    })
+
+    # Backup & Migration Events
+    $controls.BtnBkpProfile.Add_Click({
+        $fbd = [System.Windows.Forms.FolderBrowserDialog]::new()
+        if ($fbd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $dest = $fbd.SelectedPath
+        & $startAsyncTask { Invoke-UserProfileBackup -TargetRoot $TaskParams.Dest -LogCallback $logCb | Out-Null } @{ Dest = $dest }
+    })
+    $controls.BtnBkpRestorePt.Add_Click({
+        & $startAsyncTask { Invoke-CreateRestorePoint -LogCallback $logCb }
+    })
+    $controls.BtnBkpAppsCsv.Add_Click({
+        $outCsv = Join-Path $script:AppRoot ("InstalledApps-$($env:COMPUTERNAME)-$(Get-Date -Format 'yyyyMMdd-HHmm').csv")
+        & $startAsyncTask { Export-InstalledAppsList -OutCsvPath $TaskParams.Out -LogCallback $logCb | Out-Null } @{ Out = $outCsv }
+    })
+    $controls.BtnBkpWifi.Add_Click({
+        $outTxt = Join-Path $script:AppRoot ("WifiProfiles-$($env:COMPUTERNAME)-$(Get-Date -Format 'yyyyMMdd-HHmm').txt")
+        & $startAsyncTask { Export-WifiProfilesBackup -OutTxtPath $TaskParams.Out -LogCallback $logCb | Out-Null } @{ Out = $outTxt }
+    })
+
+    $getCustomIsoOptions = {
+        $selectedIds = @($state.AppChecks | Where-Object { $_.IsChecked -eq $true } | ForEach-Object { $_.Tag.WingetId })
+        if ($controls.ChkIsoPostApps.IsChecked -eq $true -and $selectedIds.Count -eq 0) {
+            $selectedIds = @(Get-TechFlexAppCatalog | Where-Object { $_.TechPack } | Select-Object -ExpandProperty WingetId)
+        }
+        elseif ($controls.ChkIsoPostApps.IsChecked -ne $true) {
+            $selectedIds = @()
+        }
+        return @{
+            BypassWin11    = ($controls.ChkIsoBypassWin11.IsChecked -eq $true)
+            SkipOobe       = ($controls.ChkIsoSkipOobe.IsChecked -eq $true)
+            AutoDebloat    = ($controls.ChkIsoAutoDebloat.IsChecked -eq $true)
+            LocalUsername  = $controls.TxtIsoLocalUser.Text.Trim()
+            LocalPassword  = $controls.TxtIsoLocalPass.Text
+            ComputerName   = $controls.TxtIsoCompName.Text.Trim()
+            AutoLogon      = ($controls.ChkIsoAutoLogon.IsChecked -eq $true)
+            OfflineAppsDir = $script:OfflineAppsDir
+            WingetIds      = $selectedIds
+        }
+    }
+
+    $controls.BtnIsoPickApps.Add_Click({
+        & $setNavHighlight 2
+    })
+
+    $controls.CmbIsoOs.Add_SelectionChanged({
+        $idx = $controls.CmbIsoOs.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $state.IsoCatalog.Count) { return }
+        $os = $state.IsoCatalog[$idx]
+        $controls.CmbIsoRelease.Items.Clear()
+        foreach ($r in (Get-WindowsIsoReleases -OsId $os.Id)) { $controls.CmbIsoRelease.Items.Add($r) | Out-Null }
+        if ($controls.CmbIsoRelease.Items.Count -gt 0) { $controls.CmbIsoRelease.SelectedIndex = 0 }
+
+        $controls.CmbIsoEdition.Items.Clear()
+        foreach ($ed in (Get-WindowsIsoEditions -OsId $os.Id)) { $controls.CmbIsoEdition.Items.Add($ed) | Out-Null }
+        if ($controls.CmbIsoEdition.Items.Count -gt 0) { $controls.CmbIsoEdition.SelectedIndex = 0 }
+    })
+
+    # Windows ISO & USB Events
+    $controls.BtnIsoFetchBuilds.Add_Click({
+        if ($controls.CmbIsoOs.SelectedIndex -lt 0) { return }
+        $os = $state.IsoCatalog[$controls.CmbIsoOs.SelectedIndex]
+        if ($os.Engine -ne 'Fido') {
+            & $writeLog "Live build lookup applies to Windows 8.1/10/11 only (Server uses Evaluation Center)." 'INFO'
+            return
+        }
+        & $startAsyncTask {
+            $rels = @(Get-FidoLiveReleases -FidoWin $TaskParams.FidoWin -WorkDir $OfflineIsoDir -LogCallback $logCb)
+            $SyncState.IsoLiveRels = $rels
+        } @{ FidoWin = $os.FidoWin }
+    })
+    $controls.BtnIsoRefreshUsb.Add_Click({ & $refreshUsbList -Announce })
+    $controls.BtnIsoDownload.Add_Click({
+        if ($controls.CmbIsoOs.SelectedIndex -lt 0) { return }
+        $osItem = $state.IsoCatalog[$controls.CmbIsoOs.SelectedIndex]
+        $relVal = "$($controls.CmbIsoRelease.SelectedItem)"
+        $edVal = "$($controls.CmbIsoEdition.SelectedItem)"
+        $langVal = "$($controls.CmbIsoLang.SelectedItem)"
+        $archVal = "$($controls.CmbIsoArch.SelectedItem)"
+        & $startAsyncTask {
+            Invoke-DownloadWindowsIso -CatalogItem $TaskParams.Item -Release $TaskParams.Rel -Edition $TaskParams.Ed -Language $TaskParams.Lang -Architecture $TaskParams.Arch -OutDir $OfflineIsoDir -LogCallback $logCb | Out-Null
+        } @{ Item = $osItem; Rel = $relVal; Ed = $edVal; Lang = $langVal; Arch = $archVal }
+    })
+    $controls.BtnIsoDownloadBurn.Add_Click({
+        if ($controls.CmbIsoUsb.SelectedIndex -lt 0 -or $state.UsbDrives.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.IsoNoUsbSelected, $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+        if ([System.Windows.MessageBox]::Show($state.Strings.IsoEraseConfirm, $state.Strings.ConfirmTitle, 'YesNo', 'Warning') -ne 'Yes') { return }
+        $osItem = $state.IsoCatalog[$controls.CmbIsoOs.SelectedIndex]
+        $relVal = "$($controls.CmbIsoRelease.SelectedItem)"
+        $edVal = "$($controls.CmbIsoEdition.SelectedItem)"
+        $langVal = "$($controls.CmbIsoLang.SelectedItem)"
+        $archVal = "$($controls.CmbIsoArch.SelectedItem)"
+        $diskNum = $state.UsbDrives[$controls.CmbIsoUsb.SelectedIndex].DiskNumber
+        $customOpts = & $getCustomIsoOptions
+        & $startAsyncTask {
+            $isoPath = Invoke-DownloadWindowsIso -CatalogItem $TaskParams.Item -Release $TaskParams.Rel -Edition $TaskParams.Ed -Language $TaskParams.Lang -Architecture $TaskParams.Arch -OutDir $OfflineIsoDir -LogCallback $logCb
+            if ($isoPath) {
+                Write-IsoToUsb -IsoPath $isoPath -DiskNumber $TaskParams.DiskNum -CustomOptions $TaskParams.CustomOpts -LogCallback $logCb
+            }
+        } @{ Item = $osItem; Rel = $relVal; Ed = $edVal; Lang = $langVal; Arch = $archVal; DiskNum = $diskNum; CustomOpts = $customOpts }
+    })
+    $controls.BtnIsoBurnLocal.Add_Click({
+        if ($controls.CmbIsoUsb.SelectedIndex -lt 0 -or $state.UsbDrives.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.IsoNoUsbSelected, $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+        $dlg = [System.Windows.Forms.OpenFileDialog]::new()
+        try {
+            if (Test-Path -LiteralPath $script:OfflineIsoDir) { $dlg.InitialDirectory = $script:OfflineIsoDir }
+            $dlg.Filter = 'ISO Images (*.iso)|*.iso'
+            if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $isoFile = $dlg.FileName
+        }
+        finally { $dlg.Dispose() }
+        if ([System.Windows.MessageBox]::Show($state.Strings.IsoEraseConfirm, $state.Strings.ConfirmTitle, 'YesNo', 'Warning') -ne 'Yes') { return }
+        $diskNum = $state.UsbDrives[$controls.CmbIsoUsb.SelectedIndex].DiskNumber
+        $customOpts = & $getCustomIsoOptions
+        & $startAsyncTask {
+            Write-IsoToUsb -IsoPath $TaskParams.IsoFile -DiskNumber $TaskParams.DiskNum -CustomOptions $TaskParams.CustomOpts -LogCallback $logCb
+        } @{ IsoFile = $isoFile; DiskNum = $diskNum; CustomOpts = $customOpts }
+    })
+    $controls.BtnIsoBuildCustom.Add_Click({
+        $srcDlg = [System.Windows.Forms.OpenFileDialog]::new()
+        $saveDlg = [System.Windows.Forms.SaveFileDialog]::new()
+        try {
+            if (Test-Path -LiteralPath $script:OfflineIsoDir) {
+                $srcDlg.InitialDirectory = $script:OfflineIsoDir
+                $saveDlg.InitialDirectory = $script:OfflineIsoDir
+            }
+            $srcDlg.Filter = 'Source Windows ISO (*.iso)|*.iso'
+            if ($srcDlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $saveDlg.Filter = 'Custom Windows ISO (*.iso)|*.iso'
+            $saveDlg.FileName = 'TechFlex-Custom-Windows.iso'
+            if ($saveDlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $srcFile = $srcDlg.FileName
+            $dstFile = $saveDlg.FileName
+        }
+        finally {
+            $srcDlg.Dispose()
+            $saveDlg.Dispose()
+        }
+        $customOpts = & $getCustomIsoOptions
+        & $startAsyncTask {
+            New-CustomWindowsIso -SourceIsoPath $TaskParams.Src -OutputIsoPath $TaskParams.Dst -CustomOptions $TaskParams.CustomOpts -LogCallback $logCb
+        } @{ Src = $srcFile; Dst = $dstFile; CustomOpts = $customOpts }
+    })
+
+    # Diagnostics Events
+    $controls.BtnDiagScan.Add_Click({
+        $langNow = $state.Lang
+        $apiKey = $controls.TxtGeminiApiKey.Password
+        & $startAsyncTask {
+            $rep = Invoke-DeepSystemDiagnostics -LogCallback $logCb
+            $aiRes = Invoke-AiDiagnosticAgent -AppRoot $AppRoot -Report $rep -Lang $TaskParams.Lang -GeminiApiKey $TaskParams.ApiKey -SaveToHistory $true -LogCallback $logCb
+            $SyncState.LastDiagReport = $rep; $SyncState.LastAiResult = $aiRes
+        } @{ Lang = $langNow; ApiKey = $apiKey }
+    })
+    $controls.BtnAiAnalyze.Add_Click({
+        $langNow = $state.Lang
+        $apiKey = $controls.TxtGeminiApiKey.Password
+        $userPrompt = $controls.TxtAiPrompt.Text
+        & $startAsyncTask {
+            $res = Invoke-LocalAiSymptomCheck -AppRoot $AppRoot -UserPrompt $TaskParams.UserPrompt -Lang $TaskParams.Lang -GeminiApiKey $TaskParams.ApiKey -LogCallback $logCb
+            $SyncState.LastDiagReport = $res.Report; $SyncState.LastAiResult = $res.AiResult
+        } @{ UserPrompt = $userPrompt; Lang = $langNow; ApiKey = $apiKey }
+    })
+    $controls.TxtAiPrompt.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Key -eq 'Return') {
+            $controls.BtnAiAnalyze.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        }
+    })
+    $controls.BtnAiMarkWorked.Add_Click({
+        if (-not $state.LastAiResult) {
+            [System.Windows.MessageBox]::Show($state.Strings.DiagNotScanned, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $fixNote = [Microsoft.VisualBasic.Interaction]::InputBox($state.Strings.AiFixPromptMsg, $state.Strings.AiFixPromptTitle, '')
+        if (-not [string]::IsNullOrWhiteSpace($fixNote)) {
+            $pat = $state.LastAiResult.PatternKey
+            Register-LearnedFix -AppRoot $script:AppRoot -PatternKey $pat -FixNote $fixNote
+            & $writeLog "$($state.Strings.AiFixSaved): $pat" 'OK'
+            $aiRes = Invoke-AiDiagnosticAgent -AppRoot $script:AppRoot -Report $state.LastDiagReport -Lang $state.Lang -SaveToHistory $false -LogCallback $writeLog
+            & $renderAiResult $aiRes
+        }
+    })
+    $controls.BtnDiagAutoFix.Add_Click({
+        $langNow = $state.Lang
+        & $startAsyncTask {
+            $rep = Invoke-DeepSystemDiagnostics -LogCallback $logCb
+            $fixes = @(Get-FixableSystemIssues -DiagReport $rep -LogCallback $logCb)
+            $SyncState.LastDiagReport = $rep; $SyncState.PendingAutoFixes = $fixes
+        } @{ Lang = $langNow }
+    })
+    $controls.BtnDiagExport.Add_Click({
+        if (-not $state.LastDiagReport) {
+            [System.Windows.MessageBox]::Show($state.Strings.DiagNotScanned, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        $outFile = Join-Path $script:AppRoot ("TechFlex-Diag-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt")
+        Export-DiagnosticsReport -Report $state.LastDiagReport -OutPath $outFile | Out-Null
+        & $writeLog "$($state.Strings.DiagExportSaved): $outFile" 'OK'
+    })
+    $controls.BtnDiagMinidump.Add_Click({
+        $md = Join-Path $env:SystemRoot 'Minidump'
+        if (Test-Path -LiteralPath $md) {
+            Start-Process explorer.exe $md
+        }
+        else {
+            & $writeLog $state.Strings.DiagNoMinidumpDir 'INFO'
+        }
+    })
+
+    # Header Events
+    $controls.BtnThemeToggle.Add_Click({
+        $menu = [System.Windows.Controls.ContextMenu]::new()
+        $themes = Get-TfxThemes
+        foreach ($k in $themes.Keys) {
+            $mi = [System.Windows.Controls.MenuItem]::new()
+            $mi.Header = if ($state.Lang -eq 'he') { $themes[$k].He } else { $themes[$k].En }
+            $mi.Tag = $k
+            $mi.IsCheckable = $true
+            $mi.IsChecked = ($state.Theme -eq $k)
+            $sw = [System.Windows.Shapes.Rectangle]::new(); $sw.Width = 14; $sw.Height = 14; $sw.RadiusX = 3; $sw.RadiusY = 3
+            $sw.Fill = [System.Windows.Media.BrushConverter]::new().ConvertFromString($themes[$k].Colors.AccentStrong)
+            $sw.Stroke = [System.Windows.Media.BrushConverter]::new().ConvertFromString($themes[$k].Colors.BgPrimary); $sw.StrokeThickness = 3
+            $mi.Icon = $sw
+            $mi.Add_Click({ param($sender, $e) & $applyTheme ([string]$sender.Tag) })
+            $menu.Items.Add($mi) | Out-Null
+        }
+        $menu.PlacementTarget = $controls.BtnThemeToggle
+        $menu.Placement = 'Bottom'
+        $menu.IsOpen = $true
+    })
+    $controls.BtnLangToggle.Add_Click({
+        $langs = @(Get-TechFlexLanguages)
+        $i = [array]::IndexOf($langs, $state.Lang)
+        $next = $langs[($i + 1) % $langs.Count]
+        & $applyLanguage $next
+    })
+    foreach ($b in @($controls.BtnRefreshAll1, $controls.BtnRefreshAll2, $controls.BtnRefreshAll3, $controls.BtnRefreshAll4)) {
+        $b.Add_Click({ & $refreshSysInfoAsync; & $writeLog 'System info refreshed.' 'INFO' })
+    }
+    $setClipboardSafe = {
+        param([string]$Text)
+        if ([string]::IsNullOrEmpty($Text)) { return $false }
+        try { [System.Windows.Clipboard]::SetDataObject($Text, $true); return $true }
+        catch {
+            try { Start-Sleep -Milliseconds 60; [System.Windows.Clipboard]::SetText($Text); return $true }
+            catch { & $writeLog "Clipboard busy: $($_.Exception.Message)" 'WARN'; return $false }
+        }
+    }
+    $controls.BtnCopyComputerName.Add_Click({ if (& $setClipboardSafe $controls.ValComputerName.Text) { & $writeLog "$($state.Strings.CopiedMsg): $($controls.ValComputerName.Text)" 'OK' } })
+    $controls.BtnCopyIPv4.Add_Click({ if (& $setClipboardSafe $controls.ValIPv4.Text) { & $writeLog "$($state.Strings.CopiedMsg): $($controls.ValIPv4.Text)" 'OK' } })
+    $controls.BtnCopyMAC.Add_Click({ if (& $setClipboardSafe $controls.ValMAC.Text) { & $writeLog "$($state.Strings.CopiedMsg): $($controls.ValMAC.Text)" 'OK' } })
+    $controls.BtnCopyWindows.Add_Click({ if (& $setClipboardSafe $controls.ValWindows.Text) { & $writeLog "$($state.Strings.CopiedMsg): $($controls.ValWindows.Text)" 'OK' } })
+    $controls.BtnClearLog.Add_Click({ $controls.TxtConsole.Document.Blocks.Clear() })
+    $controls.BtnCopyLog.Add_Click({
+        $tr = [System.Windows.Documents.TextRange]::new($controls.TxtConsole.Document.ContentStart, $controls.TxtConsole.Document.ContentEnd)
+        if (& $setClipboardSafe $tr.Text) { & $writeLog $state.Strings.LogCopied 'OK' }
+    })
+    $controls.BtnExpandLog.Add_Click({
+        $state.ConsoleExpanded = -not $state.ConsoleExpanded
+        $controls.ConsoleRow.Height = [System.Windows.GridLength]::new($(if ($state.ConsoleExpanded) { 460 } else { 250 }))
+        $controls.BtnExpandLog.Content = if ($state.ConsoleExpanded) { $state.Strings.LogCollapse } else { $state.Strings.LogExpand }
+    })
+
+    # Network Events
+    $controls.BtnNetRelease.Add_Click({ & $startAsyncTask { Invoke-NetReleaseIP -LogCallback $logCb } })
+    $controls.BtnNetRenew.Add_Click({ & $startAsyncTask { Invoke-NetRenewIP -LogCallback $logCb } })
+    $controls.BtnNetFlush.Add_Click({ & $startAsyncTask { Invoke-NetFlushDNS -LogCallback $logCb } })
+    $controls.BtnNetFullReset.Add_Click({ & $startAsyncTask { Invoke-NetFullReset -LogCallback $logCb } })
+    $controls.BtnNetPing.Add_Click({ & $startAsyncTask { Invoke-NetPingTest -Gateway $SyncState.Gateway -LogCallback $logCb } })
+    $controls.BtnNetAdapters.Add_Click({ Open-NetworkConnections })
+
+    # Software Events
+    $controls.TxtAppsSearch.Add_TextChanged({ & $buildAppCards })
+    $controls.BtnAppsSelectAll.Add_Click({ foreach ($c in $state.AppChecks) { $c.IsChecked = $true } })
+    $controls.BtnAppsTechPack.Add_Click({ foreach ($c in $state.AppChecks) { $c.IsChecked = [bool]$c.Tag.TechPack } })
+    $controls.BtnAppsClearAll.Add_Click({ foreach ($c in $state.AppChecks) { $c.IsChecked = $false } })
+    $controls.BtnAppsInstall.Add_Click({
+        $selected = @($state.AppChecks | Where-Object { $_.IsChecked -eq $true } | ForEach-Object { $_.Tag })
+        if ($selected.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.AppsNoneSelected, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        & $startAsyncTask {
+            foreach ($app in $TaskParams.SelectedApps) {
+                Install-ToolkitApp -App $app -OfflineDir $OfflineAppsDir -ForceOffline:$SyncState.ForceOffline -IsOnline:$SyncState.IsOnline -LogCallback $logCb | Out-Null
+            }
+        } @{ SelectedApps = $selected }
+    })
+    $controls.BtnAppsBulkUninstall.Add_Click({
+        $uninstallRoots = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        )
+        $installed = @(Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -and ($_.QuietUninstallString -or $_.UninstallString) -and -not $_.SystemComponent -and -not $_.ParentKeyName -and -not $_.ReleaseType } |
+            Sort-Object DisplayName -Unique |
+            ForEach-Object { [PSCustomObject]@{ Name = [string]$_.DisplayName; Version = [string]$_.DisplayVersion; Command = [string]$(if ($_.QuietUninstallString) { $_.QuietUninstallString } else { $_.UninstallString }) } })
+        if ($installed.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.AppsBulkUninstallEmpty, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+
+        $dlg = [System.Windows.Window]::new()
+        $dlg.Title = $state.Strings.AppsBulkUninstallTitle
+        $dlg.Owner = $window; $dlg.WindowStartupLocation = 'CenterOwner'; $dlg.Width = 620; $dlg.Height = 680
+        $dlg.MinWidth = 500; $dlg.MinHeight = 420; $dlg.Background = $window.Background; $dlg.Foreground = $window.Foreground
+        $root = [System.Windows.Controls.DockPanel]::new(); $root.Margin = [System.Windows.Thickness]::new(18)
+        $hint = [System.Windows.Controls.TextBlock]::new(); $hint.Text = $state.Strings.AppsBulkUninstallHint; $hint.TextWrapping = 'Wrap'; $hint.Margin = [System.Windows.Thickness]::new(0,0,0,12)
+        [System.Windows.Controls.DockPanel]::SetDock($hint, 'Top'); $root.Children.Add($hint) | Out-Null
+        $buttons = [System.Windows.Controls.StackPanel]::new(); $buttons.Orientation = 'Horizontal'; $buttons.HorizontalAlignment = 'Right'; $buttons.Margin = [System.Windows.Thickness]::new(0,12,0,0)
+        $remove = [System.Windows.Controls.Button]::new(); $remove.Content = $state.Strings.AppsBulkUninstallRun; $remove.Padding = [System.Windows.Thickness]::new(14,7,14,7); $remove.Margin = [System.Windows.Thickness]::new(0,0,8,0); $remove.IsDefault = $true
+        $cancel = [System.Windows.Controls.Button]::new(); $cancel.Content = $state.Strings.RemoteCancel; $cancel.Padding = [System.Windows.Thickness]::new(14,7,14,7); $cancel.IsCancel = $true
+        $buttons.Children.Add($remove) | Out-Null; $buttons.Children.Add($cancel) | Out-Null
+        [System.Windows.Controls.DockPanel]::SetDock($buttons, 'Bottom'); $root.Children.Add($buttons) | Out-Null
+        $list = [System.Windows.Controls.ListBox]::new(); $list.SelectionMode = 'Extended'; $list.DisplayMemberPath = 'Label'; $list.Margin = [System.Windows.Thickness]::new(0,0,0,4)
+        foreach ($app in $installed) { $app | Add-Member -NotePropertyName Label -NotePropertyValue $(if ($app.Version) { "$($app.Name)  ($($app.Version))" } else { $app.Name }); $list.Items.Add($app) | Out-Null }
+        $root.Children.Add($list) | Out-Null; $dlg.Content = $root
+        $remove.Add_Click({
+            $selected = @($list.SelectedItems | ForEach-Object { $_ })
+            if ($selected.Count -eq 0) { [System.Windows.MessageBox]::Show($state.Strings.AppsNoneSelected, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null; return }
+            $names = ($selected | ForEach-Object { $_.Name }) -join "`n"
+            $confirm = [System.Windows.MessageBox]::Show(($state.Strings.AppsBulkUninstallConfirm -f $selected.Count, $names), $state.Strings.AppTitle, 'YesNo', 'Warning')
+            if ($confirm -ne 'Yes') { return }
+            $dlg.Close()
+            & $startAsyncTask {
+                foreach ($app in $TaskParams.SelectedApps) {
+                    try {
+                        $command = [string]$app.Command
+                        if ($command -match '^\s*"([^"]+)"\s*(.*)$') { $exe = $matches[1]; $args = $matches[2] }
+                        elseif ($command -match '^\s*(.+?\.exe)\s*(.*)$') { $exe = $matches[1].Trim(); $args = $matches[2] }
+                        else { throw "Could not parse the uninstall command: $command" }
+                        if ([IO.Path]::GetFileName($exe) -match '^msiexec(\.exe)?$') { $args = $args -replace '(?i)(^|\s)/I(?=\s*\{)', '$1/X'; if ($args -notmatch '(?i)/q') { $args += ' /qn /norestart' } }
+                        Write-TaskStage -Step 1 -Total $TaskParams.SelectedApps.Count -En ($SyncState.Strings.AppsBulkUninstallWorking -f $app.Name) -He ($SyncState.Strings.AppsBulkUninstallWorking -f $app.Name)
+                        $process = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru -ErrorAction Stop
+                        if ($process.ExitCode -in @(0, 1605, 1614, 1641, 3010)) { & $logCb (($SyncState.Strings.AppsBulkUninstallSuccess -f $app.Name, $process.ExitCode)) 'OK' }
+                        else { & $logCb (($SyncState.Strings.AppsBulkUninstallFailed -f $app.Name, $process.ExitCode)) 'WARN' }
+                    } catch { & $logCb (($SyncState.Strings.AppsBulkUninstallError -f $app.Name, $_.Exception.Message)) 'ERR' }
+                }
+            } @{ SelectedApps = $selected }
+        }.GetNewClosure())
+        $dlg.ShowDialog() | Out-Null
+    })
+    $controls.BtnAppsDownloadOffline.Add_Click({
+        $selected = @($state.AppChecks | Where-Object { $_.IsChecked -eq $true } | ForEach-Object { $_.Tag })
+        if ($selected.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.AppsNoneSelected, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        & $startAsyncTask {
+            foreach ($app in $TaskParams.SelectedApps) {
+                Save-ToolkitAppOffline -App $app -OfflineDir $OfflineAppsDir -LogCallback $logCb | Out-Null
+            }
+        } @{ SelectedApps = $selected }
+    })
+    $controls.BtnAppsWinstallOpen.Add_Click({ & $setAppsTab 'winstall' })
+
+    # ===== winstall.app inside TechFlex: the full catalog with icons, categories, app pages and packs =====
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $glyphAdd = [string][char]0xE710
+    $glyphInPack = [string][char]0xE73E
+    $state.WsApps = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+    $state.WsPacks = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+    $state.WsPackApps = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+    $state.WsPack = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+    $controls.LstWsApps.ItemsSource = $state.WsApps
+    $controls.LstWsPacks.ItemsSource = $state.WsPacks
+    $controls.LstWsPackApps.ItemsSource = $state.WsPackApps
+    $controls.LstWsPack.ItemsSource = $state.WsPack
+    $state.WsView = @{ Kind = ''; Query = ''; Total = 0; Offset = 0 }
+    $state.WsSeq = 0
+    # Cards share the row evenly (at least 240 px each), so the grid fills the page at any window size.
+    $controls.WsMiddle.Add_SizeChanged({
+        $w = $controls.WsMiddle.ActualWidth - 36
+        if ($w -lt 100) { return }
+        $cols = [Math]::Max(1, [Math]::Floor(($w + 10) / 250))
+        $controls.AppsWinstallPane.Resources['WsCardW'] = [double]([Math]::Floor(($w + 10) / $cols) - 10)
+    })
+
+    # Runs one API call in a background runspace (the window never waits on the network),
+    # then hands the result to OnDone on the UI thread. Work gets one hashtable argument.
+    $wsFetch = {
+        param([scriptblock]$Work, [hashtable]$WorkArgs, [scriptblock]$OnDone, [hashtable]$Ctx = @{}, [string]$Module = 'apps.ps1')
+        $bg = [powershell]::Create()
+        $bg.AddScript({
+            param($m, $work, $a, $mod)
+            . (Join-Path $m $mod)
+            try { & ([scriptblock]::Create($work)) $a } catch { [PSCustomObject]@{ WsError = $_.Exception.Message } }
+        }).AddArgument($script:ModulesDir).AddArgument($Work.ToString()).AddArgument($WorkArgs).AddArgument($Module) | Out-Null
+        $t = [System.Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromMilliseconds(120)
+        $t.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke(); OnDone = $OnDone; Ctx = $Ctx }
+        $t.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            $res = $null
+            try { $res = @($tg.PS.EndInvoke($tg.Handle)) | Select-Object -Last 1 } catch { $res = [PSCustomObject]@{ WsError = $_.Exception.Message } }
+            $tg.PS.Dispose()
+            if ($null -eq $res) { $res = [PSCustomObject]@{ WsError = 'no data' } }
+            try { & $tg.OnDone $res $tg.Ctx } catch { & $writeLog "winstall: $($_.Exception.Message)" 'ERR' }
+        })
+        $t.Start()
+    }
+
+    $wsInPack = { param([string]$Id) foreach ($p in $state.WsPack) { if ($p.Id -eq $Id) { return $true } }; return $false }
+    # A card for an app that came from winget itself (Store search, offline list): no icon, so a letter tile.
+    $wsCardFromRow = {
+        param($r)
+        $n = if ($r.Name) { [string]$r.Name } else { [string]$r.Id }
+        $ico = Get-TfxAppIcon ([string]$r.Id); if ($ico) { $ico = [string]$ico }
+        $dsc = Get-TfxAppDesc ([string]$r.Id) $state.Lang
+        if ($dsc -and $state.Lang -eq 'he') { $dsc = ConvertTo-TfxBidiSafe $dsc }
+        [PSCustomObject]@{
+            Id = [string]$r.Id; Name = $n; Publisher = $(if ($r.Source -eq 'msstore') { 'Microsoft Store' } else { 'winget' })
+            Desc = $(if ($dsc) { $dsc } else { [string]$r.Id }); FullDesc = $(if ($dsc) { [string]$r.Id } else { '' }); Version = $(if ($r.Version -and $r.Version -ne 'Unknown') { [string]$r.Version } else { '' })
+            IconUrl = $ico; Letter = $n.Trim().Substring(0, 1).ToUpper(); LetterVis = $(if ($ico) { 'Collapsed' } else { 'Visible' }); Source = $(if ($r.Source -eq 'msstore') { 'msstore' } else { 'winget' })
+            Downloads = 0; Tags = @(); AddGlyph = $glyphAdd
+            CardDir = $(if ($state.Lang -eq 'he') { 'RightToLeft' } else { 'LeftToRight' })
+        }
+    }
+    # Keeps the +/check on every visible card in step with "My pack".
+    $wsSyncGlyphs = {
+        foreach ($coll in $state.WsApps, $state.WsPackApps) {
+            for ($i = 0; $i -lt $coll.Count; $i++) {
+                $it = $coll[$i]
+                $want = if (& $wsInPack $it.Id) { $glyphInPack } else { $glyphAdd }
+                if ($it.AddGlyph -ne $want) { $c = $it.PSObject.Copy(); $c.AddGlyph = $want; $coll[$i] = $c }
+            }
+        }
+        if ($state.WsDet) {
+            $in = & $wsInPack $state.WsDet.Id
+            $controls.TxtWsDetAdd.Text = if ($in) { $state.Strings.WsInPack } else { $state.Strings.WsAdd }
+            $controls.GlyphWsDetAdd.Text = if ($in) { $glyphInPack } else { $glyphAdd }
+        }
+    }
+    $state.WsRefreshPack = {
+        $controls.TxtWsPackTitle.Text = $state.Strings.WsPackTitle -f $state.WsPack.Count
+        $has = $state.WsPack.Count -gt 0
+        foreach ($b in $controls.BtnWsInstallPack, $controls.BtnWsExport, $controls.BtnWsCopyCmd, $controls.BtnWsClear, $controls.BtnWsRemove) { $b.IsEnabled = $has }
+        & $wsSyncGlyphs
+    }
+    $wsPackItem = {
+        param($a, [string]$Pin = '')
+        $o = $a.PSObject.Copy()
+        $sub = if ($Pin) { "$($a.Id)  ·  v$Pin" } else { [string]$a.Id }
+        $o | Add-Member -NotePropertyMembers @{ PinVersion = $Pin; SubLine = $sub } -Force
+        return $o
+    }
+    $wsAdd = {
+        param($a, [string]$Pin = '')
+        if (-not (& $wsInPack $a.Id)) { $state.WsPack.Add((& $wsPackItem $a $Pin)) }
+    }
+    $wsRemove = {
+        param([string]$Id)
+        foreach ($p in @($state.WsPack)) { if ($p.Id -eq $Id) { $state.WsPack.Remove($p) | Out-Null } }
+    }
+    $wsToggle = {
+        param($a)
+        if (& $wsInPack $a.Id) { & $wsRemove $a.Id } else { & $wsAdd $a }
+        & $state.WsRefreshPack
+    }
+
+    # ----- titles and status lines (rebuilt when the language changes) -----
+    $wsTitle = {
+        $v = $state.WsView; $s = $state.Strings
+        switch ($v.Kind) {
+            'search'   { $s.WsSearchTitle -f $v.Query }
+            'store'    { $s.WsStoreTitle -f $v.Query }
+            'category' { $s."WsNav_$($v.Query)" }
+            'offline'  { $s.WsNav_all }
+            default    { $s."WsNav_$($v.Kind -replace '-', '_')" }
+        }
+    }
+    $wsStatus = {
+        $v = $state.WsView; $s = $state.Strings
+        $shown = if ($v.Kind -like 'packs*') { $state.WsPacks.Count } else { $state.WsApps.Count }
+        if ($v.Error) { return ($s.WsApiError -f $v.Error) }
+        if ($v.Kind -eq 'offline') { return $s.WsOfflineNote }
+        if ($shown -eq 0) { return $(if ($v.Kind -in 'search', 'store') { $s.WsNothing -f $v.Query } else { '' }) }
+        if ($v.Kind -like 'packs*') { return ($s.WsShowingPacks -f $shown, $v.Total) }
+        if ($v.Kind -in 'search', 'store') { return ($s.WsFound -f $v.Total, $v.Query) }
+        return ($s.WsShowing -f $shown, $v.Total)
+    }
+    $wsShow = {
+        param([string]$View)
+        $controls.WsBrowse.Visibility = if ($View -eq 'browse') { 'Visible' } else { 'Collapsed' }
+        $controls.WsAppView.Visibility = if ($View -eq 'app') { 'Visible' } else { 'Collapsed' }
+        $controls.WsPackView.Visibility = if ($View -eq 'pack') { 'Visible' } else { 'Collapsed' }
+        if ($View -ne 'app') { $state.WsDet = $null }
+    }
+
+    # ----- lists: all apps, trending, a category, search results, packs -----
+    $wsLoaded = {
+        param($res, $ctx)
+        if ($ctx.Seq -ne $state.WsSeq) { return }
+        $v = $state.WsView
+        $controls.BtnWsMore.IsEnabled = $true
+        $controls.BtnWsSearch.IsEnabled = $true
+        if ($res.WsError) {
+            & $writeLog "winstall.app: $($res.WsError)" 'WARN'
+            if ($v.Kind -eq 'search') { & $wsStoreSearch $v.Query; return }
+            if ($v.Kind -eq 'all' -and $state.WsApps.Count -eq 0) {
+                # No internet / site down: still show the hand-picked list so the page is never empty.
+                $v.Kind = 'offline'
+                foreach ($r in @(Get-WinstallPopularApps)) { $state.WsApps.Add((& $wsCardFromRow $r)) }
+                $controls.BtnWsMore.Visibility = 'Collapsed'
+                & $wsSyncGlyphs
+                $controls.TxtWsStatus.Text = & $wsStatus
+                return
+            }
+            $v.Error = $res.WsError
+            $controls.BtnWsMore.Visibility = 'Collapsed'
+            $controls.TxtWsStatus.Text = & $wsStatus
+            return
+        }
+        $isPacks = $v.Kind -like 'packs*'
+        foreach ($it in @($res.Items)) {
+            if ($isPacks) {
+                $it | Add-Member -NotePropertyName CountText -NotePropertyValue ($state.Strings.WsAppsCount -f $it.AppCount) -Force
+                $state.WsPacks.Add($it)
+            } else {
+                if (& $wsInPack $it.Id) { $it.AddGlyph = $glyphInPack }
+                $state.WsApps.Add($it)
+            }
+        }
+        $v.Total = [int]$res.Total
+        $v.Offset = [int]$v.Offset + @($res.Items).Count
+        $shown = if ($isPacks) { $state.WsPacks.Count } else { $state.WsApps.Count }
+        $more = ($v.Kind -notin 'trending', 'packs-trending') -and $shown -lt $v.Total -and @($res.Items).Count -gt 0
+        $controls.BtnWsMore.Visibility = if ($more) { 'Visible' } else { 'Collapsed' }
+        $controls.TxtWsStatus.Text = & $wsStatus
+    }
+    $wsLoad = {
+        param([string]$Kind, [string]$Query = '', [switch]$Append)
+        if (-not $Append) {
+            $state.WsView = @{ Kind = $Kind; Query = $Query; Total = 0; Offset = 0; Error = $null }
+            $state.WsApps.Clear(); $state.WsPacks.Clear()
+            $controls.BtnWsMore.Visibility = 'Collapsed'
+        }
+        $v = $state.WsView
+        $isPacks = $v.Kind -like 'packs*'
+        $controls.LstWsApps.Visibility = if ($isPacks) { 'Collapsed' } else { 'Visible' }
+        $controls.LstWsPacks.Visibility = if ($isPacks) { 'Visible' } else { 'Collapsed' }
+        & $wsShow 'browse'
+        $controls.TxtWsTitle.Text = & $wsTitle
+        $controls.TxtWsStatus.Text = $state.Strings.WsLoading
+        $controls.BtnWsMore.IsEnabled = $false
+        $state.WsSeq++
+        & $wsFetch {
+            param($a)
+            switch ($a.Kind) {
+                'packs'          { Get-WinstallPacks -Offset $a.Offset -Limit 40 }
+                'packs-trending' { Get-WinstallPacks -Trending }
+                default          { Get-WinstallApps -Kind $a.Kind -Query $a.Query -Offset $a.Offset -Limit 60 }
+            }
+        } @{ Kind = $v.Kind; Query = $v.Query; Offset = $v.Offset } $wsLoaded @{ Seq = $state.WsSeq }
+    }
+    # winstall lists the winget repository; Microsoft Store apps (WhatsApp, Netflix...) come from winget's own search.
+    $wsStoreSearch = {
+        param([string]$Query)
+        if (-not $Query) { return }
+        $state.WsView = @{ Kind = 'store'; Query = $Query; Total = 0; Offset = 0; Error = $null }
+        $state.WsApps.Clear(); $state.WsPacks.Clear()
+        $controls.LstWsApps.Visibility = 'Visible'; $controls.LstWsPacks.Visibility = 'Collapsed'
+        $controls.BtnWsMore.Visibility = 'Collapsed'
+        & $wsShow 'browse'
+        $controls.TxtWsTitle.Text = & $wsTitle
+        $controls.TxtWsStatus.Text = $state.Strings.WsSearching -f $Query
+        $state.WsSeq++
+        & $wsFetch { param($a) [PSCustomObject]@{ Rows = @(Search-WingetCatalog -Query $a.Q) } } @{ Q = $Query } {
+            param($res, $ctx)
+            if ($ctx.Seq -ne $state.WsSeq) { return }
+            if ($res.WsError) { $state.WsView.Error = $res.WsError; $controls.TxtWsStatus.Text = & $wsStatus; return }
+            foreach ($r in @($res.Rows)) { $state.WsApps.Add((& $wsCardFromRow $r)) }
+            $state.WsView.Total = $state.WsApps.Count
+            & $wsSyncGlyphs
+            $controls.TxtWsStatus.Text = & $wsStatus
+        } @{ Seq = $state.WsSeq }
+    }
+
+    # Open-source tools from GitHub, hand-picked by TechFlex (modules\apps.ps1). No network needed to list them.
+    $wsLoadOss = {
+        param([string]$Key)
+        $state.WsView = @{ Kind = $Key; Query = ''; Total = 0; Offset = 0; Error = $null }
+        $state.WsSeq++   # a list still loading from winstall.app must not land here
+        $state.WsApps.Clear(); $state.WsPacks.Clear()
+        $controls.LstWsApps.Visibility = 'Visible'; $controls.LstWsPacks.Visibility = 'Collapsed'
+        $controls.BtnWsMore.Visibility = 'Collapsed'
+        & $wsShow 'browse'
+        $cat = @{ 'oss-system' = 'OssSystem'; 'oss-desktop' = 'OssDesktop'; 'oss-security' = 'OssSecurity'; 'oss-net' = 'OssNet'; 'oss-cli' = 'OssCli'; 'oss-dev' = 'OssDev'; 'oss-office' = 'OssOffice'; 'oss-media' = 'OssMedia' }[$Key]
+        $rows = if ($Key -eq 'oss-rec') { @(Get-TechFlexAppCatalog | Where-Object { $script:TfxRecommendedApps -contains $_.WingetId }) }
+                else { @(Get-TechFlexAppCatalog | Where-Object { $_.Category -eq $cat }) }
+        foreach ($r in $rows) {
+            $card = & $wsCardFromRow ([PSCustomObject]@{ Name = $r.Name; Id = $r.WingetId; Source = $r.Source; Version = '' })
+            $card.Publisher = $(if ($script:TfxRecommendedApps -contains $r.WingetId) { [char]0x2605 + ' ' + $state.Strings.WsOssRecommended } else { $state.Strings.WsOssBadge })
+            if ($state.Lang -eq 'he') { $card.Publisher = ConvertTo-TfxBidiSafe $card.Publisher }
+            $state.WsApps.Add($card)
+        }
+        $state.WsView.Total = $state.WsApps.Count
+        & $wsSyncGlyphs
+        $controls.TxtWsTitle.Text = & $wsTitle
+        $controls.TxtWsStatus.Text = $state.Strings.WsOssNote -f $state.WsApps.Count
+    }
+
+    # ----- left menu -----
+    $wsNavDefs = @(
+        @{ K = 'all'; G = 0xE71D }, @{ K = 'trending'; G = 0xE734 }, @{ K = 'packs'; G = 0xE7B8 }, @{ K = 'packs-trending'; G = 0xE728 },
+        @{ K = 'oss-rec'; G = 0xE735 }, @{ K = 'oss-system'; G = 0xE770 }, @{ K = 'oss-desktop'; G = 0xE771 }, @{ K = 'oss-security'; G = 0xE8D7 },
+        @{ K = 'oss-net'; G = 0xE968 }, @{ K = 'oss-cli'; G = 0xE756 }, @{ K = 'oss-dev'; G = 0xE943 }, @{ K = 'oss-office'; G = 0xE8A5 }, @{ K = 'oss-media'; G = 0xE786 },
+        @{ K = 'browser'; G = 0xE774 }, @{ K = 'ai'; G = 0xE945 }, @{ K = 'communication'; G = 0xE8BD }, @{ K = 'collaboration'; G = 0xE716 },
+        @{ K = 'development'; G = 0xE943 }, @{ K = 'documents'; G = 0xE8A5 }, @{ K = 'entertainment'; G = 0xE714 }, @{ K = 'game'; G = 0xE7FC },
+        @{ K = 'photo'; G = 0xEB9F }, @{ K = 'productivity'; G = 0xE9D5 }, @{ K = 'cloud_storage'; G = 0xE753 }, @{ K = 'screenshots'; G = 0xE722 },
+        @{ K = 'security'; G = 0xE72E }, @{ K = 'utilities'; G = 0xE90F }
+    )
+    $state.WsBuildNav = {
+        $sel = if ($controls.LstWsNav.SelectedItem) { $controls.LstWsNav.SelectedItem.Key } else { $null }
+        $state.WsNavSuppress = $true
+        $items = @(foreach ($d in $wsNavDefs) { [PSCustomObject]@{ Key = $d.K; Glyph = [string][char]$d.G; Label = $state.Strings."WsNav_$($d.K -replace '-', '_')" } })
+        $controls.LstWsNav.ItemsSource = $items
+        if ($sel) { $controls.LstWsNav.SelectedItem = ($items | Where-Object { $_.Key -eq $sel } | Select-Object -First 1) }
+        $state.WsNavSuppress = $false
+    }
+    & $state.WsBuildNav
+    $controls.LstWsNav.Add_SelectionChanged({
+        if ($state.WsNavSuppress) { return }
+        $it = $controls.LstWsNav.SelectedItem
+        if (-not $it) { return }
+        $controls.TxtWsSearch.Text = ''
+        if ($it.Key -like 'oss-*') { & $wsLoadOss $it.Key }
+        elseif ($it.Key -in 'all', 'trending', 'packs', 'packs-trending') { & $wsLoad $it.Key } else { & $wsLoad 'category' $it.Key }
+    })
+    $controls.BtnWsMore.Add_Click({ & $wsLoad $state.WsView.Kind $state.WsView.Query -Append })
+    $state.WsLangChanged = {
+        & $state.WsBuildNav
+        if ($state.WsView.Kind) { $controls.TxtWsTitle.Text = & $wsTitle; if ($controls.BtnWsMore.IsEnabled) { $controls.TxtWsStatus.Text = & $wsStatus } }
+        & $wsSyncGlyphs
+    }
+
+    # ----- search -----
+    $runWsSearch = {
+        $q = $controls.TxtWsSearch.Text.Trim()
+        $state.WsNavSuppress = $true; $controls.LstWsNav.SelectedIndex = -1; $state.WsNavSuppress = $false
+        if (-not $q) { $controls.LstWsNav.SelectedIndex = 0; return }
+        & $wsLoad 'search' $q
+    }
+    $controls.BtnWsSearch.Add_Click({ & $runWsSearch })
+    $controls.TxtWsSearch.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { & $runWsSearch } })
+    $controls.TxtWsSearch.Add_TextChanged({ $controls.TxtWsSearchHint.Visibility = if ($controls.TxtWsSearch.Text) { 'Collapsed' } else { 'Visible' } })
+    $controls.BtnWsStore.Add_Click({
+        $q = $controls.TxtWsSearch.Text.Trim()
+        if (-not $q) { [System.Windows.MessageBox]::Show($state.Strings.WsStoreNeedQuery, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null; $controls.TxtWsSearch.Focus() | Out-Null; return }
+        $state.WsNavSuppress = $true; $controls.LstWsNav.SelectedIndex = -1; $state.WsNavSuppress = $false
+        & $wsStoreSearch $q
+    })
+
+    # ----- one app's page -----
+    $wsSetDetIcon = {
+        param($a)
+        $controls.ImgWsDetIcon.Source = $null
+        if ($a.IconUrl) { try { $controls.ImgWsDetIcon.Source = [System.Windows.Media.Imaging.BitmapImage]::new([uri]$a.IconUrl) } catch { } }
+        $controls.TxtWsDetLetter.Text = $a.Letter
+        $controls.WsDetLetterBox.Visibility = if ($a.IconUrl) { 'Collapsed' } else { 'Visible' }
+    }
+    $wsDetPin = { $ci = $controls.CmbWsDetVersion.SelectedItem; if ($ci -and $ci.Tag) { [string]$ci.Tag } else { '' } }
+    $wsDetCmd = {
+        if (-not $state.WsDet) { return }
+        $o = $state.WsDet.PSObject.Copy()
+        $o | Add-Member -NotePropertyName PinVersion -NotePropertyValue (& $wsDetPin) -Force
+        $controls.TxtWsDetCmd.Text = Get-WinstallInstallLine -App $o
+    }
+    $wsFillVersions = {
+        param($a, [string[]]$Versions)
+        $controls.CmbWsDetVersion.Items.Clear()
+        $latest = [System.Windows.Controls.ComboBoxItem]::new()
+        $latest.Content = if ($a.Version) { $state.Strings.WsLatest -f $a.Version } else { $state.Strings.WsLatest -f '' }
+        $latest.Tag = ''
+        $controls.CmbWsDetVersion.Items.Add($latest) | Out-Null
+        foreach ($ver in @($Versions)) { $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Content = $ver; $ci.Tag = $ver; $controls.CmbWsDetVersion.Items.Add($ci) | Out-Null }
+        $controls.CmbWsDetVersion.SelectedIndex = 0
+    }
+    $wsOpenApp = {
+        param($a, [string]$From = 'browse')
+        if (-not $a) { return }
+        $state.WsBackTo = $From
+        & $wsShow 'app'
+        $state.WsDet = $a
+        & $wsSetDetIcon $a
+        $controls.TxtWsDetName.Text = $a.Name
+        $controls.TxtWsDetPublisher.Text = $a.Publisher
+        $controls.TxtWsDetDesc.Text = $a.Desc
+        $controls.TxtWsDetAbout.Text = $a.FullDesc
+        $controls.WsDetAboutCard.Visibility = if ($a.FullDesc -and $a.FullDesc -ne $a.Desc) { 'Visible' } else { 'Collapsed' }
+        $controls.TxtWsDetId.Text = $a.Id
+        $controls.TxtWsDetLicense.Text = '...'
+        $controls.TxtWsDetMinOs.Text = '...'
+        $controls.LstWsDetTags.ItemsSource = @($a.Tags)
+        $controls.BtnWsDetHome.IsEnabled = $false
+        $controls.BtnWsDetSite.IsEnabled = $a.Source -ne 'msstore'
+        & $wsFillVersions $a @()
+        & $wsDetCmd
+        & $wsSyncGlyphs
+        if ($a.Source -eq 'msstore') { $controls.TxtWsDetLicense.Text = '-'; $controls.TxtWsDetMinOs.Text = '-'; return }
+        & $wsFetch { param($x) Get-WinstallAppDetails -Id $x.Id } @{ Id = $a.Id } {
+            param($d, $ctx)
+            if (-not $state.WsDet -or $state.WsDet.Id -ne $ctx.Id) { return }
+            if ($d.WsError) { $controls.TxtWsDetLicense.Text = '-'; $controls.TxtWsDetMinOs.Text = '-'; return }
+            $state.WsDet = $d
+            $controls.TxtWsDetName.Text = $d.Name
+            $controls.TxtWsDetPublisher.Text = $d.Publisher
+            if ($d.Desc) { $controls.TxtWsDetDesc.Text = $d.Desc }
+            if ($d.FullDesc) { $controls.TxtWsDetAbout.Text = $d.FullDesc }
+            $controls.WsDetAboutCard.Visibility = if ($controls.TxtWsDetAbout.Text -and $controls.TxtWsDetAbout.Text -ne $controls.TxtWsDetDesc.Text) { 'Visible' } else { 'Collapsed' }
+            $controls.TxtWsDetLicense.Text = if ($d.License) { $d.License } else { '-' }
+            $controls.TxtWsDetMinOs.Text = if ($d.MinOS) { $d.MinOS } else { '-' }
+            $controls.LstWsDetTags.ItemsSource = @($d.Tags)
+            $controls.BtnWsDetHome.IsEnabled = [bool]($d.Homepage -match '^https?://')
+            & $wsFillVersions $d $d.Versions
+            & $wsDetCmd
+        } @{ Id = $a.Id }
+    }
+    $controls.CmbWsDetVersion.Add_SelectionChanged({ & $wsDetCmd })
+    $controls.BtnWsDetAdd.Add_Click({
+        $a = $state.WsDet; if (-not $a) { return }
+        if (& $wsInPack $a.Id) { & $wsRemove $a.Id } else { & $wsAdd $a (& $wsDetPin) }
+        & $state.WsRefreshPack
+    })
+    $controls.BtnWsDetInstall.Add_Click({ $a = $state.WsDet; if ($a) { & $installWs @(& $wsPackItem $a (& $wsDetPin)) } })
+    $controls.BtnWsDetHome.Add_Click({ $a = $state.WsDet; if ($a -and $a.PSObject.Properties['Homepage'] -and $a.Homepage -match '^https?://') { Start-Process $a.Homepage } })
+    $controls.BtnWsDetSite.Add_Click({ $a = $state.WsDet; if ($a) { Start-Process "https://winstall.app/apps/$([uri]::EscapeDataString($a.Id))" } })
+    $controls.BtnWsDetCopy.Add_Click({ if (& $setClipboardSafe $controls.TxtWsDetCmd.Text) { & $writeLog $state.Strings.WsCopied 'OK' } })
+    $controls.BtnWsBack.Add_Click({ & $wsShow $(if ($state.WsBackTo -eq 'pack') { 'pack' } else { 'browse' }) })
+
+    # ----- one community pack's page -----
+    $wsOpenPack = {
+        param($p)
+        if (-not $p) { return }
+        $state.WsCurPack = $p
+        & $wsShow 'pack'
+        $controls.TxtWsPvName.Text = $p.Name
+        $controls.TxtWsPvDesc.Text = $p.Desc
+        $controls.TxtWsPvCount.Text = $state.Strings.WsAppsCount -f $p.AppCount
+        $state.WsPackApps.Clear()
+        foreach ($a in @($p.Apps)) { $state.WsPackApps.Add($a) }
+        & $wsSyncGlyphs
+        if ($p.Id) {
+            & $wsFetch { param($x) Get-WinstallPack -Id $x.Id } @{ Id = $p.Id } {
+                param($full, $ctx)
+                if (-not $state.WsCurPack -or $state.WsCurPack.Id -ne $ctx.Id -or $full.WsError) { return }
+                $state.WsCurPack = $full
+                $controls.TxtWsPvName.Text = $full.Name
+                $controls.TxtWsPvDesc.Text = $full.Desc
+                $controls.TxtWsPvCount.Text = $state.Strings.WsAppsCount -f @($full.Apps).Count
+                $state.WsPackApps.Clear()
+                foreach ($a in @($full.Apps)) { $state.WsPackApps.Add($a) }
+                & $wsSyncGlyphs
+            } @{ Id = $p.Id }
+        }
+    }
+    $controls.BtnWsPackBack.Add_Click({ & $wsShow 'browse' })
+    $controls.BtnWsPvAddAll.Add_Click({ foreach ($a in @($state.WsPackApps)) { & $wsAdd $a }; & $state.WsRefreshPack })
+    $controls.BtnWsPvInstall.Add_Click({ & $installWs @($state.WsPackApps) })
+    $controls.BtnWsPvSite.Add_Click({ $p = $state.WsCurPack; if ($p -and $p.Id) { Start-Process "https://winstall.app/packs/$([uri]::EscapeDataString($p.Id))" } })
+
+    # Card clicks: the card opens its page, the small button on it adds/removes it from "My pack".
+    $wsCardButton = [System.Windows.RoutedEventHandler]{
+        param($sender, $e)
+        $b = $e.OriginalSource
+        if ($b -is [System.Windows.Controls.Button] -and $b.Tag -eq 'add' -and $b.DataContext) { & $wsToggle $b.DataContext; $e.Handled = $true }
+    }
+    foreach ($lb in $controls.LstWsApps, $controls.LstWsPackApps) { $lb.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, $wsCardButton) }
+    $controls.LstWsApps.Add_SelectionChanged({ $it = $controls.LstWsApps.SelectedItem; if ($it) { $controls.LstWsApps.SelectedIndex = -1; & $wsOpenApp $it 'browse' } })
+    $controls.LstWsPackApps.Add_SelectionChanged({ $it = $controls.LstWsPackApps.SelectedItem; if ($it) { $controls.LstWsPackApps.SelectedIndex = -1; & $wsOpenApp $it 'pack' } })
+    $controls.LstWsPacks.Add_SelectionChanged({ $it = $controls.LstWsPacks.SelectedItem; if ($it) { $controls.LstWsPacks.SelectedIndex = -1; & $wsOpenPack $it } })
+    $controls.LstWsPack.Add_MouseDoubleClick({ $it = $controls.LstWsPack.SelectedItem; if ($it) { & $wsOpenApp $it 'browse' } })
+
+    # The Software page is winstall.app only (the old TechFlex catalog tab was removed in v1.9.2).
+    $setAppsTab = {
+        param([string]$Tab = 'winstall')
+        if (-not $state.WsView.Kind) { $controls.LstWsNav.SelectedIndex = 0 }
+        $controls.TxtWsSearch.Focus() | Out-Null
+    }
+
+    # ----- My pack -----
+    $controls.BtnWsRemove.Add_Click({ foreach ($r in @($controls.LstWsPack.SelectedItems)) { $state.WsPack.Remove($r) | Out-Null }; & $state.WsRefreshPack })
+    $controls.BtnWsClear.Add_Click({ $state.WsPack.Clear(); & $state.WsRefreshPack })
+    $wsLines = { param($items) foreach ($a in @($items)) { Get-WinstallInstallLine -App $a } }
+    $installWs = {
+        param($items)
+        $items = @($items)
+        if ($items.Count -eq 0) { return }
+        $vers = @{}
+        foreach ($a in $items) { if ($a.PSObject.Properties['PinVersion'] -and $a.PinVersion) { $vers[$a.Id] = [string]$a.PinVersion } }
+        & $startAsyncTask {
+            Install-WinstallBundle -InputText $TaskParams.Text -Versions $TaskParams.Versions -OfflineDir $OfflineAppsDir -ForceOffline:$SyncState.ForceOffline -IsOnline:$SyncState.IsOnline -LogCallback $logCb | Out-Null
+        } @{ Text = ((& $wsLines $items) -join "`n"); Versions = $vers }
+    }
+    $controls.BtnWsInstallPack.Add_Click({ & $installWs @($state.WsPack) })
+    $controls.BtnWsCopyCmd.Add_Click({
+        $cmd = (& $wsLines @($state.WsPack)) -join "`r`n"
+        if (& $setClipboardSafe $cmd) { & $writeLog $state.Strings.WsCopied 'OK' }
+    })
+    $controls.BtnWsExport.Add_Click({
+        $dlg = [Microsoft.Win32.SaveFileDialog]::new()
+        $dlg.Filter = 'PowerShell script (*.ps1)|*.ps1|winget JSON (*.json)|*.json'
+        $dlg.FileName = "techflex-pack-$(Get-Date -Format 'yyyyMMdd').ps1"
+        if (-not $dlg.ShowDialog($window)) { return }
+        $items = @($state.WsPack)
+        if ($dlg.FileName -like '*.json') {
+            # Same layout as "winget export", so "winget import -i file.json" installs it on any PC.
+            $byName = @{}
+            foreach ($a in $items) {
+                $src = if ($a.Source -eq 'msstore') { 'msstore' } else { 'winget' }
+                if (-not $byName[$src]) { $byName[$src] = @() }
+                $pkg = [ordered]@{ PackageIdentifier = $a.Id }
+                if ($a.PSObject.Properties['PinVersion'] -and $a.PinVersion) { $pkg.Version = $a.PinVersion }
+                $byName[$src] += $pkg
+            }
+            $srcInfo = @{ winget = @{ Name = 'winget'; Identifier = 'Microsoft.Winget.Source_8wekyb3d8bbwe'; Argument = 'https://cdn.winget.microsoft.com/cache'; Type = 'Microsoft.PreIndexed.Package' }; msstore = @{ Name = 'msstore'; Identifier = 'StoreEdgeFD'; Argument = 'https://storeedgefd.dsx.mp.microsoft.com/v9.0'; Type = 'Microsoft.Rest' } }
+            $doc = [ordered]@{ '$schema' = 'https://aka.ms/winget-packages.schema.2.0.json'; CreationDate = (Get-Date).ToString('o'); Sources = @(foreach ($k in $byName.Keys) { [ordered]@{ Packages = $byName[$k]; SourceDetails = $srcInfo[$k] } }); WinGetVersion = '1.0' }
+            $text = $doc | ConvertTo-Json -Depth 6
+        } else {
+            $text = (@('# TechFlex Toolkit app pack (winstall style). Run in PowerShell.') + @(& $wsLines $items)) -join "`r`n"
+        }
+        [System.IO.File]::WriteAllText($dlg.FileName, $text, [System.Text.UTF8Encoding]::new($false))
+        & $writeLog "$($state.Strings.AppsWinstallExported): $($dlg.FileName)" 'OK'
+    })
+    $controls.BtnWsImport.Add_Click({
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $raw = [Microsoft.VisualBasic.Interaction]::InputBox($state.Strings.WsImportPrompt, $state.Strings.AppsWinstallPromptTitle, '')
+        if ([string]::IsNullOrWhiteSpace($raw)) { return }
+        # A winstall.app pack link opens that pack's page.
+        if ($raw -match 'winstall\.app/packs/([A-Za-z0-9_\-]+)') {
+            & $setAppsTab 'winstall'
+            & $wsOpenPack ([PSCustomObject]@{ Id = $Matches[1]; Name = ''; Desc = ''; AppCount = 0; Apps = @() })
+            return
+        }
+        $ids = @(Resolve-WinstallPackageIds -InputText $raw)
+        foreach ($id in $ids) { & $wsAdd (& $wsCardFromRow ([PSCustomObject]@{ Id = $id; Name = $id; Source = $(if ($id -match '^[A-Z0-9]{12}$') { 'msstore' } else { 'winget' }) })) }
+        & $state.WsRefreshPack
+        # Fill in real names and icons from winstall.app in the background.
+        $wingetIds = @($ids | Where-Object { $_ -notmatch '^[A-Z0-9]{12}$' })
+        if ($wingetIds.Count) {
+            & $wsFetch { param($x) [PSCustomObject]@{ Apps = @(foreach ($i in $x.Ids) { try { Get-WinstallAppDetails -Id $i } catch { } }) } } @{ Ids = $wingetIds } {
+                param($res, $ctx)
+                foreach ($d in @($res.Apps)) {
+                    for ($i = 0; $i -lt $state.WsPack.Count; $i++) {
+                        $p = $state.WsPack[$i]
+                        if ($p.Id -eq $d.Id -and -not $p.IconUrl) { $state.WsPack[$i] = (& $wsPackItem $d $p.PinVersion) }
+                    }
+                }
+            }
+        }
+    })
+    & $state.WsRefreshPack
+    $controls.BtnWsUpgradeAll.Add_Click({ & $startAsyncTask { Invoke-WingetUpgradeAll -LogCallback $logCb | Out-Null } })
+    $controls.BtnAppsWinstallImport.Add_Click({
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $rawWinstall = [Microsoft.VisualBasic.Interaction]::InputBox($state.Strings.AppsWinstallPromptMsg, $state.Strings.AppsWinstallPromptTitle, '')
+        if ([string]::IsNullOrWhiteSpace($rawWinstall)) { return }
+        & $startAsyncTask {
+            Install-WinstallBundle -InputText $TaskParams.RawText -OfflineDir $OfflineAppsDir -ForceOffline:$SyncState.ForceOffline -IsOnline:$SyncState.IsOnline -LogCallback $logCb | Out-Null
+        } @{ RawText = $rawWinstall }
+    })
+    $controls.BtnAppsWinstallExport.Add_Click({
+        $selected = @($state.AppChecks | Where-Object { $_.IsChecked -eq $true } | ForEach-Object { $_.Tag })
+        if ($selected.Count -eq 0) {
+            [System.Windows.MessageBox]::Show($state.Strings.AppsNoneSelected, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        $lines = @('# Generated by TechFlex Toolkit (winstall.app compatible)')
+        foreach ($app in $selected) {
+            $srcFlag = if ($app.Source -eq 'msstore') { ' --source msstore' } else { '' }
+            $lines += "winget install --id=$($app.WingetId) -e$srcFlag --accept-package-agreements --accept-source-agreements --silent"
+        }
+        $outPs1 = Join-Path $script:AppRoot ("winstall-bundle-$(Get-Date -Format 'yyyyMMdd-HHmmss').ps1")
+        [System.IO.File]::WriteAllText($outPs1, ($lines -join "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        & $writeLog "$($state.Strings.AppsWinstallExported): $outPs1" 'OK'
+    })
+
+    # Office Events
+    $getSelectedOfficeParams = {
+        $vIdx = [math]::Max(0, $controls.CmbOfficeVersion.SelectedIndex)
+        $ver = $state.OfficeCatalog[$vIdx]
+        $eIdx = [math]::Max(0, $controls.CmbOfficeEdition.SelectedIndex)
+        $ed = $ver.Editions[$eIdx]
+        $langs = switch ($controls.CmbOfficeLanguage.SelectedIndex) {
+            0 { @('he-il') }
+            1 { @('en-us') }
+            default { @('he-il', 'en-us') }
+        }
+        $arch = if ($controls.CmbOfficeArch.SelectedIndex -eq 1) { '32' } else { '64' }
+        $modeIdx = $controls.CmbOfficeMode.SelectedIndex
+        $mode = switch ($modeIdx) {
+            1 { 'Download' }
+            3 { 'DownloadInstall' }
+            default { 'Configure' }
+        }
+        $srcPath = if ($modeIdx -ge 1) { $script:OfflineOfficeDir } else { '' }
+        $rawKey = $controls.TxtOfficeProductKey.Text.Trim().ToUpperInvariant()
+        return @{
+            VersionId  = $ver.Id
+            ProductId  = $ed.ProductId
+            Channel    = $ed.Channel
+            Languages  = $langs
+            Arch       = $arch
+            Mode       = $mode
+            SourcePath = $srcPath
+            ProductKey = $rawKey
+        }
+    }
+
+    $controls.BtnOfficePreviewXml.Add_Click({
+        $p = & $getSelectedOfficeParams
+        $xml = New-TechFlexOfficeXml -VersionId $p.VersionId -ProductId $p.ProductId -Channel $p.Channel -Architecture $p.Arch -Languages $p.Languages -SourcePath $p.SourcePath -ProductKey $p.ProductKey
+        [System.Windows.MessageBox]::Show($xml, $state.Strings.OfficeXmlTitle, 'OK', 'Information') | Out-Null
+    })
+
+    $controls.BtnOfficeDeploy.Add_Click({
+        $p = & $getSelectedOfficeParams
+        if ($p.ProductKey -and ($p.ProductKey -notmatch '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$')) {
+            if ([System.Windows.MessageBox]::Show("Product key '$($p.ProductKey)' does not match standard 25-character XXXXX-XXXXX-XXXXX-XXXXX-XXXXX format. Continue anyway?", $state.Strings.ConfirmTitle, 'YesNo', 'Warning') -ne 'Yes') { return }
+        }
+        if ($controls.CmbOfficeMode.SelectedIndex -eq 2 -and -not (Test-Path -LiteralPath (Join-Path $script:OfflineOfficeDir 'Office\Data'))) {
+            & $writeLog "Offline Office package not found in $($script:OfflineOfficeDir)\Office\Data. Download it first or switch to Online mode." 'ERR'
+            return
+        }
+        $xml = New-TechFlexOfficeXml -VersionId $p.VersionId -ProductId $p.ProductId -Channel $p.Channel -Architecture $p.Arch -Languages $p.Languages -SourcePath $p.SourcePath -ProductKey $p.ProductKey
+        $engine = if ($p.VersionId -eq '2013') { 'ODT2013' } else { 'ODT' }
+        & $startAsyncTask {
+            $workDir = if ($TaskParams.Mode -eq 'Download' -or $TaskParams.SourcePath) { $OfflineOfficeDir } else { Join-Path $env:TEMP 'TechFlexOffice' }
+            $officeLog = {
+                param($m)
+                & $logCb $m 'INFO'
+            }
+            if ($TaskParams.Mode -eq 'DownloadInstall') {
+                & $logCb 'Downloading the selected Office package before installation.' 'INFO'
+                $code = Invoke-OfficeDeployment -Engine $TaskParams.Engine -XmlContent $TaskParams.Xml -Mode Download -WorkDir $workDir -LogCallback $officeLog
+                if ($code -eq 0) {
+                    & $logCb 'Download finished. Starting installation from the downloaded package.' 'INFO'
+                    $code = Invoke-OfficeDeployment -Engine $TaskParams.Engine -XmlContent $TaskParams.Xml -Mode Configure -WorkDir $workDir -LogCallback $officeLog
+                }
+            }
+            else {
+                $code = Invoke-OfficeDeployment -Engine $TaskParams.Engine -XmlContent $TaskParams.Xml -Mode $TaskParams.Mode -WorkDir $workDir -LogCallback $officeLog
+            }
+            if ($code -eq 0) { & $logCb 'Office deployment completed successfully.' 'OK' }
+            elseif ($code -eq 3010) { & $logCb 'Office deployment completed (reboot required).' 'WARN' }
+            else { & $logCb "Office deployment finished with exit code $code." 'WARN' }
+        } @{ Engine = $engine; Xml = $xml; Mode = $p.Mode; SourcePath = $p.SourcePath }
+    })
+
+    $controls.BtnOfficeScrub.Add_Click({
+        $res = [System.Windows.MessageBox]::Show($state.Strings.OfficeScrubConfirm, $state.Strings.ConfirmTitle, 'YesNo', 'Warning')
+        if ($res -ne 'Yes') { return }
+        & $startAsyncTask {
+            Invoke-TechFlexOfficeScrub -WorkDir (Join-Path $env:TEMP 'TechFlexOffice') -LogCallback $logCb | Out-Null
+        }
+    })
+
+    # Offline Repository Events
+    $controls.ChkForceOffline.Add_Checked({ $state.ForceOffline = $true; & $refreshSysInfoAsync; & $writeLog 'Forced Offline Mode ENABLED.' 'WARN' })
+    $controls.ChkForceOffline.Add_Unchecked({ $state.ForceOffline = $false; & $refreshSysInfoAsync; & $writeLog 'Forced Offline Mode DISABLED.' 'INFO' })
+    $controls.BtnOfflineOpenFolder.Add_Click({
+        if (-not (Test-Path -LiteralPath $script:OfflineAppsDir)) { New-Item -ItemType Directory -Path $script:OfflineAppsDir -Force | Out-Null }
+        Start-Process explorer.exe $script:OfflineAppsDir
+    })
+    $controls.BtnOfflineOpenOffice.Add_Click({
+        if (-not (Test-Path -LiteralPath $script:OfflineOfficeDir)) { New-Item -ItemType Directory -Path $script:OfflineOfficeDir -Force | Out-Null }
+        Start-Process explorer.exe $script:OfflineOfficeDir
+    })
+    $controls.BtnOfflineRescan.Add_Click({ & $refreshOfflineRepo; & $buildAppCards; & $writeLog 'Offline repository rescanned.' 'OK' })
+
+    # System Tools Events
+    $controls.BtnSysSfc.Add_Click({ & $startAsyncTask { Invoke-SfcScan -LogCallback $logCb } })
+    $controls.BtnSysDism.Add_Click({ & $startAsyncTask { Invoke-DismRestoreHealth -LogCallback $logCb } })
+    $controls.BtnSysDismClean.Add_Click({ & $startAsyncTask { Invoke-DismComponentCleanup -LogCallback $logCb } })
+    $controls.BtnSysWinUpdateReset.Add_Click({ & $startAsyncTask { Invoke-ResetWindowsUpdate -LogCallback $logCb } })
+    $controls.BtnSysChkdsk.Add_Click({ & $startAsyncTask { Invoke-ChkdskScan -LogCallback $logCb } })
+    $controls.BtnSysClearTemp.Add_Click({ & $startAsyncTask { Invoke-ClearTempCache -LogCallback $logCb } })
+    $controls.BtnSysBatteryReport.Add_Click({ & $startAsyncTask { Invoke-BatteryReport -LogCallback $logCb } })
+    $controls.BtnSysUpdate.Add_Click({ Start-SysTool 'ms-settings:windowsupdate' })
+    $controls.BtnSysWinUtil.Add_Click({
+        if (-not $state.IsOnline -or $state.ForceOffline) {
+            & $writeLog 'Chris Titus WinUtil requires an active internet connection.' 'WARN'
+            return
+        }
+        Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm https://christitus.com/win | iex"' -Verb RunAs
+    })
+    $controls.BtnSysDebloatAll.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.DebloatConfirm, $state.Strings.ConfirmTitle, 'YesNo', 'Question') -eq 'Yes') {
+            & $startAsyncTask { Invoke-WindowsDebloat -RemoveBloatApps $true -DisableTelemetry $true -DisableBingAndAds $true -ClassicContextAndExtensions $true -LogCallback $logCb }
+        }
+    })
+    $controls.BtnSysDebloatTweaks.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.DebloatConfirm, $state.Strings.ConfirmTitle, 'YesNo', 'Question') -eq 'Yes') {
+            & $startAsyncTask { Invoke-WindowsDebloat -RemoveBloatApps $false -DisableTelemetry $true -DisableBingAndAds $true -ClassicContextAndExtensions $true -LogCallback $logCb }
+        }
+    })
+    $controls.BtnSysTaskMgr.Add_Click({ Start-SysTool 'taskmgr.exe' })
+    $controls.BtnSysDevMgmt.Add_Click({ Start-SysTool 'devmgmt.msc' })
+    $controls.BtnSysServices.Add_Click({ Start-SysTool 'services.msc' })
+    $controls.BtnSysDiskMgmt.Add_Click({ Start-SysTool 'diskmgmt.msc' })
+    $controls.BtnSysEventVwr.Add_Click({ Start-SysTool 'eventvwr.msc' })
+    $controls.BtnSysResMon.Add_Click({ Start-SysTool 'resmon.exe' })
+    $controls.BtnSysPerfMon.Add_Click({ Start-SysTool 'perfmon.exe' })
+    $controls.BtnSysRegedit.Add_Click({ Start-SysTool 'regedit.exe' })
+    $controls.BtnSysGpedit.Add_Click({ Start-SysTool 'gpedit.msc' })
+    $controls.BtnSysMsinfo.Add_Click({ Start-SysTool 'msinfo32.exe' })
+    $controls.BtnSysDxdiag.Add_Click({ Start-SysTool 'dxdiag.exe' })
+    $controls.BtnSysMdsched.Add_Click({ Start-SysTool 'mdsched.exe' })
+    $controls.BtnSysControl.Add_Click({ Start-SysTool 'control.exe' })
+    $controls.BtnSysAppWiz.Add_Click({ Start-SysTool 'appwiz.cpl' })
+
+    $refreshWuStatus = {
+        $wu = Get-WindowsUpdateControlStatus
+        $controls.TxtWuStatusBadge.Text = "$($wu.StatusText) | DriversBlocked=$($wu.DriversBlocked) | NoAutoReboot=$($wu.NoAutoReboot)"
+    }
+
+    $controls.BtnSysWuPause.Add_Click({ & $startAsyncTask { Set-WindowsUpdatesPaused -Days 35 -LogCallback $logCb }; & $refreshWuStatus })
+    $controls.BtnSysWuResume.Add_Click({ & $startAsyncTask { Resume-WindowsUpdates -LogCallback $logCb }; & $refreshWuStatus })
+    $controls.BtnSysWuBlockDrv.Add_Click({ & $startAsyncTask { Set-DriverUpdatesBlocked -Block $true -LogCallback $logCb }; & $refreshWuStatus })
+    $controls.BtnSysWuAllowDrv.Add_Click({ & $startAsyncTask { Set-DriverUpdatesBlocked -Block $false -LogCallback $logCb }; & $refreshWuStatus })
+    $controls.BtnSysWuNoReboot.Add_Click({ & $startAsyncTask { Set-NoAutoRebootPolicy -DisableReboot $true -LogCallback $logCb }; & $refreshWuStatus })
+    $controls.BtnSysWingetUpgrade.Add_Click({ & $startAsyncTask { Invoke-WingetUpgradeAll -LogCallback $logCb } })
+
+    $controls.BtnSysRestart.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.PowerConfirmRestart, $state.Strings.PowerConfirmTitle, 'YesNo', 'Warning') -eq 'Yes') {
+            Invoke-PowerAction -Action 'Restart'
+        }
+    })
+    $controls.BtnSysShutdown.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.PowerConfirmShutdown, $state.Strings.PowerConfirmTitle, 'YesNo', 'Warning') -eq 'Yes') {
+            Invoke-PowerAction -Action 'Shutdown'
+        }
+    })
+    $controls.BtnSysUefi.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.PowerConfirmUefi, $state.Strings.PowerConfirmTitle, 'YesNo', 'Warning') -eq 'Yes') {
+            Invoke-PowerAction -Action 'UEFI'
+        }
+    })
+    $controls.BtnSysAdvStartup.Add_Click({
+        if ([System.Windows.MessageBox]::Show($state.Strings.PowerConfirmAdvStartup, $state.Strings.PowerConfirmTitle, 'YesNo', 'Warning') -eq 'Yes') {
+            Invoke-PowerAction -Action 'AdvancedStartup'
+        }
+    })
+
+    # ===== Remote Support: TechFlex's own screen for AnyDesk and RustDesk =====
+    # The tool works in the background. TechFlex shows its own page (your ID, status, connect, history), starts a
+    # session in the tool's own session window (AnyDesk --plain, RustDesk --connect) and hosts only that window.
+    # AnyDesk session events come from %APPDATA%\AnyDesk\ad.trace, RustDesk's from its flutter_ffi log.
+    $remote = @{
+        Hwnd = [IntPtr]::Zero; OldStyle = 0L; Host = $null; Panel = $null; Mode = 'home'; Target = ''; Before = @()
+        FrontPid = 0; Started = $false; StartTime = $null; Ticks = 0; Seen = 0L; TraceOffset = -1L; RdOffset = -1L; Incoming = 0
+        Skip = [System.Collections.Generic.List[long]]::new(); IsMain = $false
+        Tool = 'anydesk'; SessionTool = 'anydesk'; AppStart = Get-Date
+    }
+    $remoteToolName = @{ anydesk = 'AnyDesk'; rustdesk = 'RustDesk' }
+    $state.RemoteInfoBy = @{}; $state.RemoteRecentBy = @{}; $state.RemoteInfoBusyBy = @{}
+    # Both session windows carry a bar of their own: AnyDesk's 32-DIP title bar (logo, minimize, maximize, close)
+    # and RustDesk's 28-DIP tab bar (kDesktopRemoteTabBarHeight) over a 4-DIP resize edge. Hidden by default;
+    # RustDesk's own session toolbar sits inside the remote screen and stays.
+    $state.RemoteHideBar = @{ anydesk = $true; rustdesk = $true }
+    $glyphOut = [string][char]0xE8AF
+    $glyphIn = [string][char]0xE7F4
+
+    $fitAnyDesk = {
+        if ($remote.Hwnd -eq [IntPtr]::Zero -or -not $remote.Panel -or -not [TechFlexWin32]::IsWindow($remote.Hwnd)) { return }
+        $hostPanel = if ($remote.FullPanel) { $remote.FullPanel } else { $remote.Panel }
+        if (-not $remote.Dpi) {
+            $g = [System.Drawing.Graphics]::FromHwnd($remote.Panel.Handle)
+            $remote.Dpi = $g.DpiX; $g.Dispose()
+        }
+        $k = $remote.Dpi / 96
+        if ($remote.SessionTool -eq 'rustdesk') {
+            $edge = [int][Math]::Round(4 * $k)
+            $bar = if ($state.RemoteHideBar.rustdesk) { [int][Math]::Round(28.5 * $k) - $edge } else { 0 }
+        } else {
+            $edge = 1
+            $bar = if ($state.RemoteHideBar.anydesk) { [int][Math]::Round(32 * $k) } else { 0 }
+        }
+        [TechFlexWin32]::MoveWindow($remote.Hwnd, -$edge, -$edge - $bar, $hostPanel.Width + 2 * $edge, $hostPanel.Height + $bar + 2 * $edge, $true) | Out-Null
+    }
+
+    $ensureRemoteHost = {
+        if ($remote.Panel) { return }
+        $panel = [System.Windows.Forms.Panel]::new()
+        $panel.BackColor = [System.Drawing.Color]::FromArgb(17, 19, 25)
+        $panel.Add_Resize({ & $fitAnyDesk })
+        $wfh = [System.Windows.Forms.Integration.WindowsFormsHost]::new()
+        $wfh.Child = $panel
+        $wfh.Visibility = 'Collapsed'
+        $grid = [System.Windows.Controls.Grid]::new()
+        $controls.BorderRemoteHost.Child = $null
+        $grid.Children.Add($controls.PanelRemoteIdle) | Out-Null
+        $grid.Children.Add($wfh) | Out-Null
+        $controls.BorderRemoteHost.Child = $grid
+        $remote.Panel = $panel
+        $remote.Host = $wfh
+        $window.UpdateLayout()
+    }
+
+    # Texts that name the tool (AnyDesk / RustDesk).
+    $state.RemoteToolTexts = {
+        $s = $state.Strings; $n = $remoteToolName[$remote.Tool]
+        $controls.LblRemoteMyId.Text = $s.RemoteMyIdFmt -f $n
+        $controls.HintRemoteConnectId.Text = $s.RemoteIdHint -f $n
+        $controls.TxtRemoteConnectSub.Text = $s.RemoteConnectSub -f $n
+        $controls.BtnRemoteOpenAnyDesk.Content = $s.RemoteOpenAnyDesk -f $n
+        $controls.BtnRemoteSettings.Content = $s.RemoteSettings -f $n
+        $controls.BtnRemoteSettings.Visibility = if ($remote.Tool -eq 'anydesk') { 'Visible' } else { 'Collapsed' }
+        $sn = $remoteToolName[$remote.SessionTool]
+        $controls.BtnRemoteTabs.Content = if ($state.RemoteHideBar[$remote.SessionTool]) { $s.RemoteShowTabs -f $sn } else { $s.RemoteHideTabs -f $sn }
+    }
+
+    # ----- This computer: ID, alias, online status, version -----
+    $state.RemoteApplyInfo = {
+        $i = $state.RemoteInfoBy[$remote.Tool]; $s = $state.Strings; $n = $remoteToolName[$remote.Tool]
+        $controls.BannerRemoteIncoming.Visibility = if ($remote.Tool -eq 'anydesk' -and $remote.Incoming -gt 0) { 'Visible' } else { 'Collapsed' }
+        if (-not $i) {
+            $controls.TxtRemoteStatus.Text = $s.RemoteStatusChecking
+            $controls.DotRemoteStatus.Fill = [System.Windows.Media.Brushes]::Gray
+            $controls.ValRemoteMyId.Text = '---'; $controls.TxtRemoteAlias.Visibility = 'Collapsed'
+            $controls.TxtRemoteVersion.Text = ''
+            return
+        }
+        $controls.ValRemoteMyId.Text = if ($i.Id) { Format-AnyDeskId $i.Id } else { '---' }
+        $controls.TxtRemoteAlias.Text = $i.Alias
+        $controls.TxtRemoteAlias.Visibility = if ($i.Alias) { 'Visible' } else { 'Collapsed' }
+        $col, $txt = if (-not $i.Found) { '#8A90A2', ($s.RemoteStatusMissing -f $n) } elseif ($i.Status -eq 'online') { '#3FB950', $s.RemoteStatusOnline } else { '#F5A524', $s.RemoteStatusOffline }
+        $controls.DotRemoteStatus.Fill = [System.Windows.Media.BrushConverter]::new().ConvertFrom($col)
+        $controls.TxtRemoteStatus.Text = $txt
+        $controls.TxtRemoteVersion.Text = if ($i.Found) { $s.RemoteVersionLine -f $i.Version, $s.RemoteInstalled, $n } else { $s.RemoteMissingHint -f $n }
+    }
+    $refreshRemoteInfo = {
+        param([string]$Tool = $remote.Tool)
+        if ($state.RemoteInfoBusyBy[$Tool] -or $state.RemoteInfoLocked) { return }
+        $state.RemoteInfoBusyBy[$Tool] = $true
+        & $state.RemoteApplyInfo
+        & $wsFetch { param($a) Get-RemoteToolInfo -Tool $a.Tool } @{ Tool = $Tool } {
+            param($res, $ctx)
+            $state.RemoteInfoBusyBy[$ctx.Tool] = $false
+            if (-not $res.WsError -and -not $state.RemoteInfoLocked) { $state.RemoteInfoBy[$ctx.Tool] = $res }
+            if ($ctx.Tool -eq $remote.Tool) { & $state.RemoteApplyInfo }
+        } @{ Tool = $Tool } 'remote.ps1'
+    }
+
+    # ----- recent connections -----
+    $state.RemoteShowRecent = {
+        $s = $state.Strings
+        $items = @(foreach ($r in @($state.RemoteRecentBy[$remote.Tool])) {
+            if (-not $r) { continue }
+            $dir = if ($r.Dir -eq 'in') { $s.RemoteRecentIn } else { $s.RemoteRecentOut }
+            $extra = if ($r.Count -gt 0) { $s.RemoteRecentTimes -f $r.Count } else { (@($r.Platform, $r.User) | Where-Object { $_ }) -join ' · ' }
+            [pscustomobject]@{
+                Id = $r.Id
+                Title = $(if ($r.Name) { "$($r.Name)  ·  $($r.IdText)" } else { $r.IdText })
+                SubLine = $(if ($extra) { "$dir  ·  $extra" } else { $dir })
+                When = $r.When
+                Glyph = $(if ($r.Dir -eq 'in') { $glyphIn } else { $glyphOut })
+                ConnectText = $s.RemoteConnect
+            }
+        })
+        $controls.LstRemoteRecent.ItemsSource = $items
+        $controls.TxtRemoteRecentEmpty.Visibility = if ($items.Count) { 'Collapsed' } else { 'Visible' }
+    }
+    $refreshRemoteRecent = {
+        param([string]$Tool = $remote.Tool)
+        if ($state.RemoteInfoLocked) { return }
+        & $wsFetch { param($a) [pscustomobject]@{ Rows = @(Get-RemoteToolRecent -Tool $a.Tool -Max 40) } } @{ Tool = $Tool } {
+            param($res, $ctx)
+            if (-not $res.WsError -and -not $state.RemoteInfoLocked) { $state.RemoteRecentBy[$ctx.Tool] = @($res.Rows) }
+            if ($ctx.Tool -eq $remote.Tool) { & $state.RemoteShowRecent }
+        } @{ Tool = $Tool } 'remote.ps1'
+    }
+
+    $remoteIncomingBanner = {
+        $controls.BannerRemoteIncoming.Visibility = if ($remote.Tool -eq 'anydesk' -and $remote.Incoming -gt 0) { 'Visible' } else { 'Collapsed' }
+        $controls.TxtRemoteIncoming.Text = $state.Strings.RemoteIncoming -f $remote.Incoming
+    }
+
+    # Switches the page between AnyDesk and RustDesk (a live session stays on screen until it ends).
+    $setRemoteTool = {
+        param([string]$Tool)
+        $remote.Tool = $Tool
+        $controls.TxtRemoteConnectStatus.Visibility = 'Collapsed'
+        & $state.RemoteToolTexts
+        & $state.RemoteApplyInfo
+        & $state.RemoteShowRecent
+        if (-not $state.RemoteInfoBy[$Tool]) { & $refreshRemoteInfo $Tool; & $refreshRemoteRecent $Tool }
+    }
+
+    # ----- switching between the home page and a session -----
+    $remoteShowHome = {
+        $remote.Mode = 'home'
+        $controls.RemoteSession.Visibility = 'Collapsed'
+        $controls.RemoteHome.Visibility = 'Visible'
+        if ($remote.Host) { $remote.Host.Visibility = 'Collapsed' }
+    }
+    $remoteSessionTexts = {
+        $s = $state.Strings
+        $idText = Format-AnyDeskId $remote.Target
+        $controls.TxtRemoteSessionTitle.Text = ($s.RemoteSessionWith -f $idText) + "  ·  $($remoteToolName[$remote.SessionTool])"
+        if ($remote.Mode -eq 'connecting' -or -not $remote.Started) {
+            $controls.TxtRemoteSessionSub.Text = $s.RemoteWaiting
+            $controls.TxtRemotePlaceholder.Text = $s.RemoteConnecting -f $idText
+        } elseif ($remote.StartTime) {
+            $controls.TxtRemoteSessionSub.Text = $s.RemoteSessionTime -f ((Get-Date) - $remote.StartTime).ToString('hh\:mm\:ss')
+        } else {
+            $controls.TxtRemoteSessionSub.Text = $s.RemoteSessionLive
+        }
+        $controls.DotRemoteSession.Fill = [System.Windows.Media.BrushConverter]::new().ConvertFrom($(if ($remote.Mode -eq 'session' -and $remote.Started) { '#3FB950' } else { '#F5A524' }))
+    }
+    $state.RemoteLangChanged = {
+        & $state.RemoteToolTexts
+        & $state.RemoteApplyInfo
+        & $state.RemoteShowRecent
+        & $remoteIncomingBanner
+        if ($remote.Mode -ne 'home') { & $remoteSessionTexts }
+    }
+
+    # ===== TechFlex full screen: the session moves into a borderless form that covers the monitor TechFlex
+    # is on, with TechFlex's own thin bar on top (not the tool's own full-screen mode). =====
+    $exitRemoteFull = {
+        $f = $remote.FullForm
+        if (-not $f) { return }
+        $remote.FullForm = $null; $remote.FullPanel = $null
+        if ($remote.Hwnd -ne [IntPtr]::Zero -and [TechFlexWin32]::IsWindow($remote.Hwnd)) {
+            [TechFlexWin32]::SetParent($remote.Hwnd, $remote.Panel.Handle) | Out-Null
+            & $fitAnyDesk
+        }
+        try { $f.Close(); $f.Dispose() } catch { }
+        $window.Activate() | Out-Null
+    }
+    $enterRemoteFull = {
+        if ($remote.FullForm) { & $exitRemoteFull; return }
+        if ($remote.Hwnd -eq [IntPtr]::Zero -or -not [TechFlexWin32]::IsWindow($remote.Hwnd)) {
+            [System.Windows.MessageBox]::Show($state.Strings.RemoteFullNeedSession, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        $s = $state.Strings
+        $scale = $remote.Dpi / 96; if (-not $scale) { $scale = 1 }
+        $wih = [System.Windows.Interop.WindowInteropHelper]::new($window)
+        $screen = [System.Windows.Forms.Screen]::FromHandle($wih.Handle)
+        $form = [System.Windows.Forms.Form]::new()
+        $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Bounds = $screen.Bounds
+        $form.BackColor = [System.Drawing.Color]::FromArgb(17, 19, 25); $form.ShowInTaskbar = $true
+        $form.Text = "TechFlex - $($remoteToolName[$remote.SessionTool])"; $form.KeyPreview = $true
+        $bar = [System.Windows.Forms.Panel]::new()
+        $bar.Dock = 'Top'; $bar.Height = [int](40 * $scale); $bar.BackColor = [System.Drawing.Color]::FromArgb(24, 26, 34)
+        $title = [System.Windows.Forms.Label]::new()
+        $title.Text = "TechFlex  |  $($s.RemoteSessionWith -f (Format-AnyDeskId $remote.Target))"; $title.ForeColor = [System.Drawing.Color]::FromArgb(157, 140, 255)
+        $title.Font = [System.Drawing.Font]::new('Segoe UI Semibold', 10); $title.AutoSize = $true
+        $title.Location = [System.Drawing.Point]::new([int](14 * $scale), [int](11 * $scale))
+        $exit = [System.Windows.Forms.Button]::new()
+        $exit.Text = $s.RemoteFullExit; $exit.FlatStyle = 'Flat'; $exit.FlatAppearance.BorderSize = 0
+        $exit.BackColor = [System.Drawing.Color]::FromArgb(109, 91, 245); $exit.ForeColor = [System.Drawing.Color]::White
+        $exit.Font = [System.Drawing.Font]::new('Segoe UI Semibold', 9.5); $exit.AutoSize = $true; $exit.AutoSizeMode = 'GrowAndShrink'
+        $exit.Padding = [System.Windows.Forms.Padding]::new([int](10 * $scale), [int](2 * $scale), [int](10 * $scale), [int](2 * $scale))
+        $exit.Anchor = 'Top, Right'; $exit.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $exit.Add_Click({ & $exitRemoteFull })
+        $bar.Controls.Add($title); $bar.Controls.Add($exit)
+        $bar.Add_Resize({ param($b) $btn = $b.Controls[1]; $btn.Location = [System.Drawing.Point]::new($b.Width - $btn.Width - [int](12 * $scale), [int](($b.Height - $btn.Height) / 2)) })
+        $panel = [System.Windows.Forms.Panel]::new()
+        $panel.Dock = 'Fill'; $panel.BackColor = [System.Drawing.Color]::FromArgb(17, 19, 25)
+        $panel.Add_Resize({ & $fitAnyDesk })
+        $form.Controls.Add($panel); $form.Controls.Add($bar)
+        $form.Add_KeyDown({ param($f, $e) if ($e.KeyCode -eq 'Escape') { & $exitRemoteFull } })
+        $form.Add_FormClosing({ if ($remote.FullForm) { & $exitRemoteFull } })
+        $remote.FullForm = $form; $remote.FullPanel = $panel
+        $form.Show()
+        $exit.Location = [System.Drawing.Point]::new($bar.Width - $exit.Width - [int](12 * $scale), [int](($bar.Height - $exit.Height) / 2))
+        [TechFlexWin32]::SetParent($remote.Hwnd, $panel.Handle) | Out-Null
+        & $fitAnyDesk
+        [TechFlexWin32]::SetForegroundWindow($remote.Hwnd) | Out-Null
+    }
+
+    # Pop out: the session window goes back to the desktop and keeps running.
+    $releaseAnyDesk = {
+        if ($remote.FullForm) { & $exitRemoteFull }
+        if ($remote.Hwnd -ne [IntPtr]::Zero) {
+            try { [TechFlexWin32]::Release($remote.Hwnd, $remote.OldStyle) } catch { }
+            $remote.Hwnd = [IntPtr]::Zero
+        }
+        & $remoteShowHome
+    }
+
+    # The session is over: close its window (the session window only), back to the home page.
+    $remoteEnded = {
+        param([string]$Why = '')
+        if ($remote.Mode -eq 'home') { return }
+        $dur = if ($remote.StartTime) { ((Get-Date) - $remote.StartTime).ToString('hh\:mm\:ss') } else { '00:00:00' }
+        $wasLive = $remote.Started
+        if ($remote.FullForm) { & $exitRemoteFull }
+        if ($remote.Hwnd -ne [IntPtr]::Zero -and [TechFlexWin32]::IsWindow($remote.Hwnd)) {
+            if ($remote.IsMain) {
+                try { [TechFlexWin32]::Release($remote.Hwnd, $remote.OldStyle); [TechFlexWin32]::ShowWindow($remote.Hwnd, 6) | Out-Null } catch { }
+            } else {
+                [TechFlexWin32]::Close($remote.Hwnd)
+            }
+        }
+        elseif ($remote.FrontPid) {
+            # Not hosted yet (e.g. a "could not connect" dialog): close that session process's new windows.
+            foreach ($w in [TechFlexWin32]::ListWindows([int[]]@($remote.FrontPid))) {
+                if ($remote.Before -notcontains $w) { [TechFlexWin32]::Close([IntPtr]$w) }
+            }
+        }
+        $remote.Hwnd = [IntPtr]::Zero
+        $sp = if ($remote.FrontPid) { Get-Process -Id $remote.FrontPid -ErrorAction SilentlyContinue }
+        if ($sp -and $remote.ConnectAt -and $sp.StartTime -ge $remote.ConnectAt.AddSeconds(-2)) {
+            # Only a process this connect started (never the tool's main window): once its window is gone and it
+            # still lingers hidden, stop it, so the next connect opens a fresh session window.
+            $reap = [System.Windows.Threading.DispatcherTimer]::new()
+            $reap.Interval = [TimeSpan]::FromSeconds(3)
+            $reap.Tag = $sp.Id
+            $reap.Add_Tick({
+                param($t)
+                $t.Stop()
+                $rp = Get-Process -Id $t.Tag -ErrorAction SilentlyContinue
+                if ($rp -and $remote.FrontPid -ne $t.Tag -and [TechFlexWin32]::ListWindows([int[]]@($t.Tag)).Count -eq 0) { try { $rp.Kill() } catch { } }
+            })
+            $reap.Start()
+        }
+        $remote.FrontPid = 0; $remote.Started = $false
+        & $remoteShowHome
+        if ($wasLive) { & $writeLog ($state.Strings.RemoteEnded -f (Format-AnyDeskId $remote.Target), $dur) 'OK' }
+        elseif ($Why) { & $writeLog $Why 'WARN' }
+        & $refreshRemoteRecent $remote.SessionTool
+    }
+
+    # Looks for the window the new session opened and moves it into TechFlex.
+    $remoteTryEmbed = {
+        $remote.Ticks++
+        $pname = Get-RemoteToolProcessName -Tool $remote.SessionTool
+        $pids = @(Get-Process -Name $pname -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        $h = [IntPtr]::Zero; $best = 0L
+        if ($pids.Count) {
+            foreach ($w in [TechFlexWin32]::ListWindows([int[]]$pids)) {
+                if ($remote.Before -contains $w -or $remote.Skip.Contains($w)) { continue }
+                $hw = [IntPtr]$w
+                if ($remote.FrontPid -and [TechFlexWin32]::WindowPid($hw) -ne $remote.FrontPid) { continue }
+                $a = [TechFlexWin32]::Area($hw)
+                # RustDesk names its session window "<id> - Remote Desktop - RustDesk": prefer that one.
+                if ($remote.SessionTool -eq 'rustdesk' -and $a -gt 0 -and [TechFlexWin32]::Title($hw) -like "$($remote.Target)*") { $a += 1000000000L }
+                if ($a -gt $best) { $best = $a; $h = $hw }
+            }
+        }
+        $isMain = $false
+        if ($h -eq [IntPtr]::Zero -and $remote.SessionTool -eq 'anydesk' -and $remote.Started -and $remote.FrontPid -and $remote.Ticks -gt 6) {
+            # No separate session window: the session is a tab in AnyDesk's main window. Host that, bar hidden.
+            $h = [TechFlexWin32]::FindMainWindow([int[]]@($remote.FrontPid), [long[]]$remote.Skip.ToArray())
+            $isMain = $h -ne [IntPtr]::Zero
+        }
+        if ($h -eq [IntPtr]::Zero) {
+            if ($remote.Ticks -gt 90) { & $remoteEnded ($state.Strings.RemoteNoAnswer -f (Format-AnyDeskId $remote.Target)) }
+            return
+        }
+        # Wait until the same window is seen twice, so a window that is still being created is not grabbed.
+        if ($remote.Seen -ne $h.ToInt64()) { $remote.Seen = $h.ToInt64(); return }
+        $remote.Host.Visibility = 'Visible'
+        $window.UpdateLayout()
+        $old = [TechFlexWin32]::Embed($h, $remote.Panel.Handle, $remote.Panel.Width, $remote.Panel.Height)
+        if ([TechFlexWin32]::GetParent($h) -ne $remote.Panel.Handle) {
+            # Windows refused: the tool runs as administrator and TechFlex does not.
+            try { [TechFlexWin32]::Release($h, $old) } catch { }
+            $remote.Skip.Add($h.ToInt64())
+            $remote.Host.Visibility = 'Collapsed'
+            & $writeLog ($state.Strings.RemoteElevated -f $remoteToolName[$remote.SessionTool]) 'WARN'
+            & $remoteShowHome
+            return
+        }
+        $remote.Hwnd = $h; $remote.OldStyle = $old; $remote.IsMain = $isMain
+        if (-not $remote.FrontPid) { $remote.FrontPid = [TechFlexWin32]::WindowPid($h) }
+        if ($isMain) { $state.RemoteHideBar[$remote.SessionTool] = $true }
+        & $state.RemoteToolTexts
+        $remote.Mode = 'session'
+        & $fitAnyDesk
+        & $remoteSessionTexts
+        & $writeLog ($state.Strings.RemoteSessionShown -f (Format-AnyDeskId $remote.Target)) 'OK'
+        if ($controls.ChkRemoteAutoFull.IsChecked) { & $enterRemoteFull }
+    }
+
+    $remoteConnectFailed = {
+        param([string]$Reason)
+        $why = $state.Strings.RemoteFailedWhy -f (Format-AnyDeskId $remote.Target), $Reason
+        & $remoteEnded $why
+        $controls.TxtRemoteConnectStatus.Text = $why
+        $controls.TxtRemoteConnectStatus.Visibility = 'Visible'
+    }
+
+    # One timer follows the tools' logs and the session window for the whole time TechFlex is open.
+    $remoteWatch = [System.Windows.Threading.DispatcherTimer]::new()
+    $remoteWatch.Interval = [TimeSpan]::FromMilliseconds(700)
+    $remoteWatch.Add_Tick({
+        try {
+            $r = Read-AnyDeskTraceTail -Offset $remote.TraceOffset
+            $remote.TraceOffset = $r.Offset
+            $live = $remote.Mode -ne 'home' -and $remote.SessionTool -eq 'anydesk'
+            $since = if ($live -and $remote.ConnectAt) { $remote.ConnectAt.ToUniversalTime().AddSeconds(-2) } else { [datetime]::UtcNow.AddMinutes(-1) }
+            foreach ($e in @(ConvertFrom-AnyDeskTraceLines -Lines $r.Lines -Since $since)) {
+                switch ($e.Type) {
+                    'Count' { $remote.Incoming = $e.Incoming; & $remoteIncomingBanner }
+                    'OutRequest' { if ($live -and $remote.Mode -eq 'connecting' -and -not $remote.FrontPid) { $remote.FrontPid = $e.Pid } }
+                    'OutError' { if ($live -and $e.Pid -eq $remote.FrontPid) { & $remoteConnectFailed $e.Reason } }
+                    'OutStarted' {
+                        if ($live -and -not $remote.Started) {
+                            $remote.Started = $true; $remote.FrontPid = $e.Pid; $remote.StartTime = Get-Date
+                            if ($remote.Mode -eq 'session') { & $remoteSessionTexts }
+                        }
+                    }
+                    'OutStopped' { if ($live -and ($e.Pid -eq $remote.FrontPid -or ($remote.Started -and -not $remote.FrontPid))) { & $remoteEnded } }
+                    'InStopped' { & $refreshRemoteRecent 'anydesk' }
+                }
+            }
+        } catch { }
+        if ($remote.Mode -ne 'home' -and $remote.SessionTool -eq 'rustdesk') {
+            try {
+                $r = Read-AnyDeskTraceTail -Path (Get-RustDeskLogPath) -Offset $remote.RdOffset
+                $remote.RdOffset = $r.Offset
+                foreach ($e in @(ConvertFrom-RustDeskLogLines -Lines $r.Lines -Since $remote.ConnectAt.AddSeconds(-2))) {
+                    if ($e.Type -eq 'OutError') { & $remoteConnectFailed $e.Reason; break }
+                    if ($e.Type -eq 'OutStarted' -and -not $remote.Started) {
+                        $remote.Started = $true; $remote.StartTime = Get-Date
+                        if ($remote.Mode -eq 'session') { & $remoteSessionTexts }
+                    }
+                }
+            } catch { }
+        }
+        if ($remote.Mode -eq 'connecting') { & $remoteTryEmbed }
+        elseif ($remote.Mode -eq 'session') {
+            if ($remote.Hwnd -eq [IntPtr]::Zero -or -not [TechFlexWin32]::IsWindow($remote.Hwnd)) { & $remoteEnded }
+            else { & $remoteSessionTexts }
+        }
+    })
+    $remoteWatch.Start()
+
+    # Connect (also used by the IP scanner). Uses the installed tool only.
+    $embedAnyDesk = {
+        param([string]$ConnectTo = '', [switch]$FileTransfer, [string]$Tool = $remote.Tool)
+        $s = $state.Strings; $n = $remoteToolName[$Tool]
+        $target = ($ConnectTo -replace '\s', '')
+        if (-not $target) { return }
+        if ($remote.Mode -ne 'home') {
+            [System.Windows.MessageBox]::Show($s.RemoteBusy, $s.AppTitle, 'OK', 'Information') | Out-Null
+            return
+        }
+        try {
+            if ($Tool -eq 'rustdesk') { Get-RustDeskSessionArguments -Target $target | Out-Null } else { Get-AnyDeskSessionArguments -Target $target | Out-Null }
+        } catch {
+            [System.Windows.MessageBox]::Show(($s.RemoteBadId -f $n), $s.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+        & $ensureRemoteHost
+        $controls.RemoteHome.Visibility = 'Collapsed'
+        $controls.RemoteSession.Visibility = 'Visible'
+        $remote.Host.Visibility = 'Collapsed'
+        $remote.SessionTool = $Tool; $remote.Target = $target
+        $exe = Get-RemoteToolExe -Tool $Tool
+        if (-not $exe) {
+            & $remoteShowHome
+            [System.Windows.MessageBox]::Show(($s.RemoteMissingHint -f $n), $s.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+        $pids = @(Get-Process -Name (Get-RemoteToolProcessName -Tool $Tool) -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        $remote.Before = if ($pids.Count) { @([TechFlexWin32]::ListWindows([int[]]$pids)) } else { @() }
+        $pwd = $controls.PwdRemoteConnect.Password
+        $remote.ConnectAt = Get-Date
+        if ($Tool -eq 'rustdesk') { $remote.RdOffset = (Read-AnyDeskTraceTail -Path (Get-RustDeskLogPath) -Offset -1).Offset }
+        try {
+            if ($Tool -eq 'rustdesk') { Start-RustDeskSession -ExePath $exe -Target $target -Password $pwd -FileTransfer:$FileTransfer | Out-Null }
+            else { Start-AnyDeskSession -ExePath $exe -Target $target -Password $pwd -FileTransfer:$FileTransfer -Plain | Out-Null }
+        } catch {
+            & $remoteShowHome
+            & $writeLog "$($n): $($_.Exception.Message)" 'ERR'
+            return
+        }
+        $controls.PwdRemoteConnect.Password = ''
+        $controls.TxtRemoteConnectStatus.Visibility = 'Collapsed'
+        $remote.Mode = 'connecting'; $remote.FrontPid = 0; $remote.Started = $false
+        $remote.StartTime = $null; $remote.Ticks = 0; $remote.Seen = 0L; $remote.Hwnd = [IntPtr]::Zero
+        & $remoteSessionTexts
+        & $writeLog ($s.RemoteConnectingLog -f (Format-AnyDeskId $target), $(if ($pwd) { ' (password)' } else { '' }), $n) 'INFO'
+    }
+
+    # ----- buttons -----
+    $remoteConnectFromBox = {
+        param([switch]$FileTransfer)
+        $target = ($controls.TxtRemoteConnectId.Text -replace '\s', '')
+        if (-not $target) {
+            [System.Windows.MessageBox]::Show(($state.Strings.RemoteNeedId -f $remoteToolName[$remote.Tool]), $state.Strings.AppTitle, 'OK', 'Information') | Out-Null
+            $controls.TxtRemoteConnectId.Focus() | Out-Null; return
+        }
+        & $embedAnyDesk $target -FileTransfer:$FileTransfer -Tool $remote.Tool
+    }
+    $controls.NavBtnRemote.Add_Click({
+        & $setNavHighlight 11
+        if (-not $state.RemoteInfoLocked) { & $refreshRemoteInfo; & $refreshRemoteRecent }
+    })
+    $controls.BtnRemoteConnect.Add_Click({ & $remoteConnectFromBox })
+    $controls.BtnRemoteFileTransfer.Add_Click({ & $remoteConnectFromBox -FileTransfer })
+    $controls.TxtRemoteConnectId.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { & $remoteConnectFromBox } })
+    $controls.PwdRemoteConnect.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { & $remoteConnectFromBox } })
+    $controls.TxtRemoteConnectId.Add_TextChanged({ $controls.HintRemoteConnectId.Visibility = if ($controls.TxtRemoteConnectId.Text) { 'Collapsed' } else { 'Visible' } })
+    $controls.PwdRemoteConnect.Add_PasswordChanged({ $controls.HintRemoteConnectPwd.Visibility = if ($controls.PwdRemoteConnect.Password) { 'Collapsed' } else { 'Visible' } })
+    $controls.PwdRemoteUa.Add_PasswordChanged({ $controls.HintRemoteUa.Visibility = if ($controls.PwdRemoteUa.Password) { 'Collapsed' } else { 'Visible' } })
+    $controls.PwdRemoteUa2.Add_PasswordChanged({ $controls.HintRemoteUa2.Visibility = if ($controls.PwdRemoteUa2.Password) { 'Collapsed' } else { 'Visible' } })
+    $controls.BtnRemoteCopyId.Add_Click({
+        $id = ($controls.ValRemoteMyId.Text -replace '\s', '')
+        if ($id -match '^\d+$' -and (& $setClipboardSafe $id)) { & $writeLog "$($state.Strings.CopiedMsg): $id" 'OK' }
+    })
+    $controls.BtnRemoteRecentRefresh.Add_Click({ & $refreshRemoteRecent; & $refreshRemoteInfo })
+    $controls.LstRemoteRecent.Add_SelectionChanged({ $it = $controls.LstRemoteRecent.SelectedItem; if ($it) { $controls.TxtRemoteConnectId.Text = Format-AnyDeskId $it.Id } })
+    $controls.LstRemoteRecent.Add_MouseDoubleClick({ $it = $controls.LstRemoteRecent.SelectedItem; if ($it) { & $embedAnyDesk $it.Id -Tool $remote.Tool } })
+    $controls.LstRemoteRecent.AddHandler([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent, [System.Windows.RoutedEventHandler]{
+        param($sender, $e)
+        $b = $e.OriginalSource
+        if ($b -is [System.Windows.Controls.Button] -and $b.Tag -eq 'connect' -and $b.DataContext) { $e.Handled = $true; & $embedAnyDesk $b.DataContext.Id -Tool $remote.Tool }
+    })
+    $controls.BtnRemoteStart.Add_Click({
+        # Cancel while connecting.
+        & $remoteEnded
+        & $remoteShowHome
+    })
+    $controls.BtnRemoteEnd.Add_Click({
+        if ($remote.Hwnd -ne [IntPtr]::Zero -and [TechFlexWin32]::IsWindow($remote.Hwnd) -and -not $remote.IsMain) {
+            [TechFlexWin32]::Close($remote.Hwnd)   # the tool ends the session; the log/window check brings us home
+        } else { & $remoteEnded }
+    })
+    $controls.BtnRemoteFull.Add_Click({ & $enterRemoteFull })
+    $controls.BtnRemoteTabs.Add_Click({
+        $state.RemoteHideBar[$remote.SessionTool] = -not $state.RemoteHideBar[$remote.SessionTool]
+        & $state.RemoteToolTexts
+        & $fitAnyDesk
+    })
+    $controls.BtnRemotePopOut.Add_Click({
+        if ($remote.Hwnd -eq [IntPtr]::Zero) { return }
+        & $releaseAnyDesk
+        & $writeLog $state.Strings.RemotePoppedOut 'INFO'
+    })
+    $controls.BtnRemoteOpenAnyDesk.Add_Click({
+        $exe = Get-RemoteToolExe -Tool $remote.Tool
+        if ($exe) { Start-Process -FilePath $exe; return }
+        [System.Windows.MessageBox]::Show(($state.Strings.RemoteMissingHint -f $remoteToolName[$remote.Tool]), $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+    })
+    $controls.BtnRemoteSettings.Add_Click({ $exe = Get-AnyDeskExe; if ($exe) { Start-Process -FilePath $exe -ArgumentList '--settings' } })
+    $controls.BtnRemoteUaSet.Add_Click({
+        $s = $state.Strings; $tool = $remote.Tool; $n = $remoteToolName[$tool]
+        $p1 = $controls.PwdRemoteUa.Password; $p2 = $controls.PwdRemoteUa2.Password
+        $exe = Get-RemoteToolExe -Tool $tool
+        $info = $state.RemoteInfoBy[$tool]
+        $msg = if (-not $exe) { $s.RemoteStatusMissing -f $n } elseif ($p1.Length -lt 8) { $s.RemoteUaShort } elseif ($p1 -ne $p2) { $s.RemoteUaMismatch } elseif (-not (Test-IsAdmin)) { $s.RemoteUaNeedAdmin -f $n } elseif ($tool -eq 'rustdesk' -and $info -and -not $info.Installed) { $s.RemoteUaNeedInstall -f $n } elseif ($tool -eq 'rustdesk' -and $p1 -match '"') { $s.RemoteUaQuote } else { $null }
+        if ($msg) { [System.Windows.MessageBox]::Show($msg, $s.AppTitle, 'OK', 'Warning') | Out-Null; return }
+        if ([System.Windows.MessageBox]::Show($s.RemoteUaConfirm, $s.AppTitle, 'YesNo', 'Question') -ne 'Yes') { return }
+        $controls.PwdRemoteUa.Password = ''; $controls.PwdRemoteUa2.Password = ''
+        & $startAsyncTask {
+            $code = if ($TaskParams.Tool -eq 'rustdesk') { Set-RustDeskPermanentPassword -ExePath $TaskParams.Exe -Password $TaskParams.P } else { Set-AnyDeskUnattendedPassword -ExePath $TaskParams.Exe -Password $TaskParams.P }
+            if ($code -eq 0) { & $logCb $TaskParams.Ok 'OK' } else { & $logCb ($TaskParams.Fail -f $code) 'ERR' }
+        } @{ Tool = $tool; Exe = $exe; P = $p1; Ok = ($s.RemoteUaDone -f $n); Fail = ($s.RemoteUaFailed -replace '\{1\}', $n) }
+    })
+    $controls.BtnRemoteMore.Add_Click({ $controls.PopRemoteMore.IsOpen = -not $controls.PopRemoteMore.IsOpen })
+    foreach ($mb in @($controls.BtnRemoteQuickAssist, $controls.BtnRemoteMstsc, $controls.BtnRemoteRdpOn, $controls.BtnRemoteRdpOff)) {
+        $mb.Add_Click({ $controls.PopRemoteMore.IsOpen = $false })
+    }
+
+    # TechFlex closing: end a live session and close the AnyDesk / RustDesk windows TechFlex opened.
+    $remoteShutdown = {
+        $remoteWatch.Stop()
+        if ($remote.FullForm) { & $exitRemoteFull }
+        if ($remote.Hwnd -ne [IntPtr]::Zero -and [TechFlexWin32]::IsWindow($remote.Hwnd)) {
+            if ($remote.IsMain) { try { [TechFlexWin32]::Release($remote.Hwnd, $remote.OldStyle) } catch { } }
+            else { [TechFlexWin32]::Close($remote.Hwnd) }
+            $remote.Hwnd = [IntPtr]::Zero
+        }
+        foreach ($t in 'anydesk', 'rustdesk') { try { Stop-RemoteToolProcesses -Tool $t -Since $remote.AppStart } catch { } }
+    }
+
+    & $state.RemoteToolTexts
+    & $state.RemoteApplyInfo
+    & $state.RemoteShowRecent
+
+    # ===== IP scanner (Remote Support page, second tab) =====
+    $setRemoteTab = {
+        param([string]$Tab)
+        $isScan = $Tab -eq 'scan'
+        $controls.RemoteAnyDeskPane.Visibility = if ($isScan) { 'Collapsed' } else { 'Visible' }
+        $controls.RemoteScanPane.Visibility = if ($isScan) { 'Visible' } else { 'Collapsed' }
+        $controls.BtnRemoteTabAnyDesk.Tag = if ($Tab -eq 'anydesk') { 'active' } else { $null }
+        $controls.BtnRemoteTabRustDesk.Tag = if ($Tab -eq 'rustdesk') { 'active' } else { $null }
+        $controls.BtnRemoteTabScan.Tag = if ($isScan) { 'active' } else { $null }
+        $state.RemoteTab = $Tab
+        if (-not $isScan -and $remote.Tool -ne $Tab) { & $setRemoteTool $Tab }
+        if ($isScan -and -not $controls.TxtScanRange.Text) {
+            $r = @(Get-LocalScanRanges)
+            if ($r.Count -gt 0) {
+                $state.ScanNet = $r[0]
+                $controls.TxtScanRange.Text = $r[0].Range
+            }
+            else { $controls.TxtScanSummary.Text = $state.Strings.ScanNoNetwork }
+        }
+    }
+
+    $showScanResults = {
+        $s = $state.Strings
+        $culture = [System.Globalization.CultureInfo]::InvariantCulture.TextInfo
+        $rows = @(foreach ($r in @($state.ScanRows)) {
+            $key = 'ScanKind' + $culture.ToTitleCase([string]$r.Kind)
+            [pscustomobject]@{
+                IP = $r.IP; Name = $r.Name; KindText = $(if ($s.$key) { $s.$key } else { $r.Kind }); Ports = $r.Ports
+                MAC = $r.MAC; Ping = $r.Ping; OpenPorts = $r.OpenPorts
+            }
+        })
+        $controls.GridScan.ItemsSource = $rows
+        $controls.TxtScanSummary.Text = $s.ScanSummary -f $rows.Count
+    }
+
+    $getScanSelection = {
+        $row = $controls.GridScan.SelectedItem
+        if (-not $row) { [System.Windows.MessageBox]::Show($state.Strings.ScanPickRow, $state.Strings.AppTitle, 'OK', 'Information') | Out-Null }
+        return $row
+    }
+
+    $controls.BtnRemoteTabAnyDesk.Add_Click({ & $setRemoteTab 'anydesk' })
+    $controls.BtnRemoteTabRustDesk.Add_Click({ & $setRemoteTab 'rustdesk' })
+    $controls.BtnRemoteTabScan.Add_Click({ & $setRemoteTab 'scan' })
+    $controls.BtnScanStart.Add_Click({
+        $range = $controls.TxtScanRange.Text.Trim()
+        try { [void](ConvertTo-IpList -Text $range) }
+        catch {
+            [System.Windows.MessageBox]::Show("$($state.Strings.ScanBadRange)`n`n$($_.Exception.Message)", $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+            return
+        }
+        $net = $state.ScanNet
+        & $startAsyncTask {
+            $SyncState.ScanRows = $null
+            $SyncState.ScanRows = Invoke-NetworkScan -Range $TaskParams.Range -CheckPorts:$TaskParams.Ports -SelfIp $TaskParams.Self -Gateway $TaskParams.Gw -LogCallback $logCb
+            $SyncState.ScanNew = $true
+        } @{ Range = $range; Ports = [bool]$controls.ChkScanPorts.IsChecked; Self = "$($net.SelfIp)"; Gw = "$($net.Gateway)" }
+    })
+    $controls.TxtScanRange.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Key -eq 'Return') { $controls.BtnScanStart.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent)) }
+    })
+    $controls.BtnScanRdp.Add_Click({ $r = & $getScanSelection; if ($r) { Start-Process 'mstsc.exe' -ArgumentList "/v:$($r.IP)" } })
+    $controls.BtnScanAnyDesk.Add_Click({ $r = & $getScanSelection; if ($r) { & $setRemoteTab 'anydesk'; & $embedAnyDesk $r.IP -Tool 'anydesk' } })
+    $controls.BtnScanShare.Add_Click({ $r = & $getScanSelection; if ($r) { Start-Process 'explorer.exe' -ArgumentList "\\$($r.IP)" } })
+    $controls.BtnScanWeb.Add_Click({
+        $r = & $getScanSelection
+        if ($r) { $scheme = if (@($r.OpenPorts) -contains 443 -and @($r.OpenPorts) -notcontains 80) { 'https' } else { 'http' }; Start-Process "${scheme}://$($r.IP)/" }
+    })
+    $controls.BtnScanCopy.Add_Click({ $r = & $getScanSelection; if ($r -and (& $setClipboardSafe $r.IP)) { & $writeLog "$($state.Strings.CopiedMsg): $($r.IP)" 'OK' } })
+    $controls.BtnScanExport.Add_Click({
+        $rows = @($controls.GridScan.ItemsSource)
+        if ($rows.Count -eq 0) { return }
+        $dlg = [Microsoft.Win32.SaveFileDialog]::new()
+        $dlg.Filter = 'CSV (*.csv)|*.csv'
+        $dlg.FileName = "network-scan-$(Get-Date -Format 'yyyy-MM-dd_HHmm').csv"
+        if ($dlg.ShowDialog()) {
+            $rows | Select-Object IP, Name, KindText, Ports, MAC, Ping | Export-Csv -LiteralPath $dlg.FileName -NoTypeInformation -Encoding UTF8
+            & $writeLog "Saved $($rows.Count) device(s) to $($dlg.FileName)" 'OK'
+        }
+    })
+    $controls.GridScan.Add_MouseDoubleClick({
+        $r = $controls.GridScan.SelectedItem
+        if (-not $r) { return }
+        $ports = @($r.OpenPorts)
+        if ($ports -contains 3389) { Start-Process 'mstsc.exe' -ArgumentList "/v:$($r.IP)" }
+        elseif ($ports -contains 80 -or $ports -contains 443) { Start-Process "$(if ($ports -contains 80) { 'http' } else { 'https' })://$($r.IP)/" }
+        elseif ($ports -contains 445) { Start-Process 'explorer.exe' -ArgumentList "\\$($r.IP)" }
+    })
+    $controls.BtnRemoteQuickAssist.Add_Click({ if (-not (Start-QuickAssist)) { & $writeLog 'Quick Assist is not installed (get it from Microsoft Store).' 'WARN' } })
+    $controls.BtnRemoteMstsc.Add_Click({ Start-Process 'mstsc.exe' })
+    $controls.BtnRemoteRdpOn.Add_Click({ & $startAsyncTask { Set-RemoteDesktopEnabled -Enable $true -LogCallback $logCb } })
+    $controls.BtnRemoteRdpOff.Add_Click({ & $startAsyncTask { Set-RemoteDesktopEnabled -Enable $false -LogCallback $logCb } })
+    # A live session keeps running in its own window when TechFlex closes.
+    # Closing TechFlex ends a live session and closes the AnyDesk / RustDesk windows TechFlex opened.
+    $window.Add_Closing({ & $remoteShutdown })
+
+    # ===== Pro Toolbox =====
+    $state.ToolboxCat = 'all'
+    $state.ToolboxCatalog = @(Get-TechFlexToolboxCatalog)
+    $catColors = @{ fix = '#F87171'; tweak = '#A78BFA'; net = '#38BDF8'; backup = '#34D399'; diag = '#FBBF24'; hw = '#FB923C'; feat = '#60A5FA'; cpl = '#94A3B8'; opens = '#2DD4BF'; magic = '#E879F9' }
+
+    $runToolboxItem = {
+        param($it)
+        $s = $state.Strings
+        $title = if ($state.Lang -eq 'he') { $it.He } else { $it.En }
+        if ($it.Confirm -and [System.Windows.MessageBox]::Show("$($s.ToolboxConfirm)`n`n$title", $s.AppTitle, 'YesNo', 'Question') -ne 'Yes') { return }
+        if ($it.Kind -eq 'Ui') {
+            try { & $it.Script; & $writeLog $title 'OK' } catch { & $writeLog "$title - $($_.Exception.Message)" 'ERR' }
+            return
+        }
+        $params = @{}
+        if ($it.PickFolder) {
+            $fbd = [System.Windows.Forms.FolderBrowserDialog]::new()
+            if ($fbd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $params.Folder = $fbd.SelectedPath
+        }
+        & $writeLog "== $title ==" 'INFO'
+        & $startAsyncTask $it.Script $params
+    }
+
+    $refreshToolbox = {
+        $bc = [System.Windows.Media.BrushConverter]::new()
+        $isHe = ($state.Lang -eq 'he')
+        $light = [bool]$state.ThemeIsLight
+        $all = $state.ToolboxCatalog
+        $cats = @([PSCustomObject]@{ Id = 'all'; En = 'All'; He = 'הכל' }) + @(Get-TechFlexToolboxCategories)
+        $controls.PanelToolboxCats.Children.Clear()
+        foreach ($c in $cats) {
+            $isAct = ($state.ToolboxCat -eq $c.Id)
+            $n = if ($c.Id -eq 'all') { $all.Count } else { @($all | Where-Object { $_.Cat -eq $c.Id }).Count }
+            $pill = [System.Windows.Controls.Button]::new()
+            $pill.Style = $window.FindResource('FluentButton')
+            $pillSp = [System.Windows.Controls.StackPanel]::new()
+            $pillSp.Orientation = 'Horizontal'
+            $pillName = [System.Windows.Controls.TextBlock]::new()
+            $pillName.Text = if ($isHe) { ConvertTo-TfxBidiSafe $c.He } else { $c.En }
+            $pillNum = [System.Windows.Controls.TextBlock]::new()
+            $pillNum.Text = "$n"
+            $pillNum.Opacity = 0.7
+            $pillNum.Margin = [System.Windows.Thickness]::new(7, 0, 0, 0)
+            $pillSp.Children.Add($pillName) | Out-Null
+            $pillSp.Children.Add($pillNum) | Out-Null
+            $pill.Content = $pillSp
+            $pill.Padding = [System.Windows.Thickness]::new(11, 4, 11, 4)
+            $pill.Margin = [System.Windows.Thickness]::new(0, 0, 6, 6)
+            $pill.FontSize = 11.5
+            $pill.FontWeight = if ($isAct) { 'Bold' } else { 'SemiBold' }
+            $pill.Foreground = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentOnText } else { $state.Palette.NavText }))
+            $pill.Background = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentStrong } else { $state.Palette.PillBg }))
+            $pill.BorderBrush = $bc.ConvertFromString($(if ($isAct) { $state.Palette.AccentStrong } elseif ($catColors.ContainsKey($c.Id)) { $catColors[$c.Id] } else { $state.Palette.BorderBrushSubtle }))
+            $pill.BorderThickness = [System.Windows.Thickness]::new(1)
+            $pill.Cursor = [System.Windows.Input.Cursors]::Hand
+            $pill.Tag = $c.Id
+            $pill.Add_Click({ param($sender, $e) $state.ToolboxCat = [string]$sender.Tag; & $refreshToolbox })
+            $controls.PanelToolboxCats.Children.Add($pill) | Out-Null
+        }
+
+        $q = if ($controls.TxtToolboxSearch.Text) { $controls.TxtToolboxSearch.Text.Trim().ToLowerInvariant() } else { '' }
+        $toolboxCategoryNames = @{}
+        foreach ($category in $cats) { $toolboxCategoryNames[[string]$category.Id] = "$($category.En) $($category.He) $($category.Id)" }
+        $filtered = @($all | Where-Object {
+            ($state.ToolboxCat -eq 'all' -or $_.Cat -eq $state.ToolboxCat) -and
+            (-not $q -or (("$($_.Id) $($_.Cat) $($toolboxCategoryNames[[string]$_.Cat]) $($_.En) $($_.He) $($_.DescEn) $($_.DescHe)".ToLowerInvariant() -replace '[\s\-]', '').Contains(($q -replace '[\s\-]', ''))))
+        })
+        $controls.TxtToolboxCount.Text = "$($filtered.Count) / $($all.Count)"
+        $controls.PanelToolboxCards.Children.Clear()
+        $cardBg = $bc.ConvertFromString($($state.Palette.CardBg))
+        $cardBd = $bc.ConvertFromString($($state.Palette.BorderBrushSubtle))
+        $txtPri = $bc.ConvertFromString($($state.Palette.TextPrimary))
+        $txtMut = $bc.ConvertFromString($($state.Palette.TextMuted))
+        foreach ($it in $filtered) {
+            $accentHex = if ($catColors.ContainsKey([string]$it.Cat)) { $catColors[[string]$it.Cat] } else { $state.Palette.AccentStrong }
+            $accent = $bc.ConvertFromString([string]$accentHex)
+            $btn = [System.Windows.Controls.Button]::new()
+            $btn.Style = $window.FindResource('FluentButton')
+            $btn.Background = $cardBg
+            $btn.BorderBrush = $cardBd
+            $btn.Width = 262
+            $btn.MinHeight = 74
+            $btn.Margin = [System.Windows.Thickness]::new(0, 0, 10, 10)
+            $btn.Padding = [System.Windows.Thickness]::new(0)
+            $btn.HorizontalContentAlignment = 'Stretch'
+            $btn.VerticalContentAlignment = 'Stretch'
+            $btn.Tag = $it
+            $btn.ToolTip = if ($isHe) { $it.DescHe } else { $it.DescEn }
+
+            $g = [System.Windows.Controls.Grid]::new()
+            $c0 = [System.Windows.Controls.ColumnDefinition]::new(); $c0.Width = [System.Windows.GridLength]::new(4)
+            $c1 = [System.Windows.Controls.ColumnDefinition]::new(); $c1.Width = [System.Windows.GridLength]::new(1, 'Star')
+            $g.ColumnDefinitions.Add($c0); $g.ColumnDefinitions.Add($c1)
+            $stripe = [System.Windows.Controls.Border]::new()
+            $stripe.Background = $accent
+            $stripe.CornerRadius = [System.Windows.CornerRadius]::new(3)
+            $stripe.Margin = [System.Windows.Thickness]::new(0, 8, 0, 8)
+            $sp = [System.Windows.Controls.StackPanel]::new()
+            $sp.Margin = [System.Windows.Thickness]::new(10, 8, 10, 8)
+            [System.Windows.Controls.Grid]::SetColumn($sp, 1)
+            $t1 = [System.Windows.Controls.TextBlock]::new()
+            $t1.Text = if ($isHe) { ConvertTo-TfxBidiSafe $it.He } else { $it.En }
+            $t1.FontSize = 13; $t1.FontWeight = 'Bold'; $t1.Foreground = $txtPri; $t1.TextTrimming = 'CharacterEllipsis'
+            $t2 = [System.Windows.Controls.TextBlock]::new()
+            $t2.Text = if ($isHe) { ConvertTo-TfxBidiSafe $it.DescHe } else { $it.DescEn }
+            $t2.FontSize = 11; $t2.FontWeight = 'Normal'; $t2.Foreground = $txtMut; $t2.TextWrapping = 'Wrap'; $t2.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+            $sp.Children.Add($t1) | Out-Null
+            $sp.Children.Add($t2) | Out-Null
+            if ($it.Confirm) {
+                $warn = [System.Windows.Controls.TextBlock]::new()
+                $warn.Text = $state.Strings.ToolboxNeedsConfirm
+                $warn.FontSize = 10; $warn.FontWeight = 'SemiBold'; $warn.Foreground = $bc.ConvertFromString($(if ($light) { '#B45309' } else { '#FBBF24' })); $warn.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+                $sp.Children.Add($warn) | Out-Null
+            }
+            $g.Children.Add($stripe) | Out-Null
+            $g.Children.Add($sp) | Out-Null
+            $btn.Content = $g
+            $btn.Add_Click({ param($sender, $e) & $runToolboxItem $sender.Tag })
+            $controls.PanelToolboxCards.Children.Add($btn) | Out-Null
+        }
+    }
+    $controls.NavBtnToolbox.Add_Click({
+        try { & $setNavHighlight 12; & $refreshToolbox }
+        catch { & $writeLog "Pro Toolbox failed to open: $($_.Exception.Message)" 'ERR'; [System.Windows.MessageBox]::Show($_.Exception.Message, $state.Strings.AppTitle, 'OK', 'Error') | Out-Null }
+    })
+    $controls.TxtToolboxSearch.Add_TextChanged({
+        try { & $refreshToolbox }
+        catch { & $writeLog "Pro Toolbox refresh failed: $($_.Exception.Message)" 'ERR' }
+    })
+
+    # ===== PI AGENT PAGE: OpenRouter (API key) + Claude Code / Codex / Gemini CLI when logged in =====
+    $piCfg = Get-PiAgentConfig
+    $state.Pi = @{
+        Providers = @([PSCustomObject]@{ Id = 'openrouter'; Name = 'OpenRouter'; Path = $null; Available = $true; Note = '' })
+        Scanned = $false; History = [System.Collections.Generic.List[object]]::new(); Busy = $false; Loading = $false
+        Models = @(); Cfg = $piCfg; OrModel = $(if ($piCfg.Model) { $piCfg.Model } else { $script:PiAgentDefaultModel }); Suppress = $false; Opened = $false
+    }
+    $controls.TxtPiKey.Password = $piCfg.ApiKey
+
+    # Runs Work in a background runspace (with piagent.ps1 loaded) and hands its hashtable result to OnDone on the UI thread.
+    $piBg = {
+        param([scriptblock]$Work, [hashtable]$WorkArgs, [scriptblock]$OnDone)
+        $bg = [powershell]::Create()
+        $bg.AddScript({
+            param($m, $work, $a)
+            . (Join-Path $m 'piagent.ps1')
+            try { . (Join-Path $m 'pro.ps1') } catch { }
+            try { & ([scriptblock]::Create($work)) $a } catch { @{ PiError = $_.Exception.Message } }
+        }).AddArgument($script:ModulesDir).AddArgument($Work.ToString()).AddArgument($WorkArgs) | Out-Null
+        $t = [System.Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromMilliseconds(150)
+        $t.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke(); OnDone = $OnDone }
+        $t.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            $res = $null
+            try { $res = @($tg.PS.EndInvoke($tg.Handle)) | Select-Object -Last 1 } catch { $res = @{ PiError = $_.Exception.Message } }
+            $tg.PS.Dispose()
+            if ($null -eq $res) { $res = @{ PiError = 'no data' } }
+            try { & $tg.OnDone $res } catch { & $writeLog "Pi Agent: $($_.Exception.Message)" 'ERR' }
+        })
+        $t.Start()
+    }
+
+    $piProvider = { if ($controls.CmbPiProvider.SelectedItem) { [string]$controls.CmbPiProvider.SelectedItem.Tag } else { 'openrouter' } }
+
+    $piRenderStatus = {
+        $s = $state.Strings
+        if (-not $state.Pi.Scanned) { $controls.TxtPiDetect.Text = $s.PiDetecting; return }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        $or = $state.Pi.Providers | Where-Object { $_.Id -eq 'openrouter' } | Select-Object -First 1
+        $parts.Add($(if ($or -and $or.Path) { "pi: $([char]0x2713) $($s.PiStPiFound)" } else { "pi: $([char]0x2717) $($s.PiStPiMissing)" }))
+        foreach ($n in @(@{ Id = 'claude'; Name = 'Claude Code' }, @{ Id = 'codex'; Name = 'Codex' }, @{ Id = 'gemini'; Name = 'Gemini CLI' })) {
+            $p = $state.Pi.Providers | Where-Object { $_.Id -eq $n.Id } | Select-Object -First 1
+            $txt = if (-not $p) { "$([char]0x2717) $($s.PiStNotInstalled)" } elseif ($p.Available) { "$([char]0x2713) $($s.PiStLoggedIn)" } else { "$([char]0x2022) $($s.PiStNotLoggedIn)" }
+            $parts.Add("$($n.Name): $txt")
+        }
+        $controls.TxtPiDetect.Text = $parts -join '    |    '
+    }
+
+    $piOnProviderChanged = {
+        $s = $state.Strings
+        $id = & $piProvider
+        $isOr = $id -eq 'openrouter'
+        $controls.PanelPiKey.Visibility = if ($isOr) { 'Visible' } else { 'Collapsed' }
+        $controls.BtnPiLoadModels.Visibility = if ($isOr) { 'Visible' } else { 'Collapsed' }
+        $state.Pi.Suppress = $true
+        $controls.CmbPiModels.Items.Clear()
+        if ($isOr) {
+            $controls.TxtPiModel.Text = $state.Pi.OrModel
+            foreach ($m in $state.Pi.Models) {
+                $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Content = $m.Id; $ci.Tag = $m.Id; $ci.ToolTip = $m.Name
+                $controls.CmbPiModels.Items.Add($ci) | Out-Null
+                if ($m.Id -eq $state.Pi.OrModel) { $controls.CmbPiModels.SelectedItem = $ci }
+            }
+        }
+        else {
+            $controls.TxtPiModel.Text = ''
+            foreach ($m in (Get-PiAgentCliModels -Provider $id)) {
+                $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Content = $(if ($m) { $m } else { $s.PiModelDefault }); $ci.Tag = $m
+                $controls.CmbPiModels.Items.Add($ci) | Out-Null
+            }
+            $controls.CmbPiModels.SelectedIndex = 0
+        }
+        $state.Pi.Suppress = $false
+        $orP = $state.Pi.Providers | Where-Object { $_.Id -eq 'openrouter' } | Select-Object -First 1
+        $controls.BtnPiTerminal.IsEnabled = (-not $isOr) -or [bool]($orP -and $orP.Path)
+        $controls.BtnPiTerminal.ToolTip = if ($isOr -and -not ($orP -and $orP.Path)) { $s.PiNoPi } else { $s.PiTerminalHint }
+    }
+
+    $piRenderProviders = {
+        $s = $state.Strings
+        $cur = if ($controls.CmbPiProvider.SelectedItem) { [string]$controls.CmbPiProvider.SelectedItem.Tag } else { $state.Pi.Cfg.Provider }
+        $state.Pi.Suppress = $true
+        $controls.CmbPiProvider.Items.Clear()
+        foreach ($p in $state.Pi.Providers) {
+            if (-not $p.Available) { continue }
+            $ci = [System.Windows.Controls.ComboBoxItem]::new()
+            $ci.Content = if ($p.Id -eq 'openrouter') { $s.PiProvOpenRouter } elseif ($p.Id -eq 'local') { "$($p.Name) - $($p.Note)" } else { "$($p.Name) ($($s.PiStLoggedIn))" }
+            $ci.Tag = $p.Id
+            $controls.CmbPiProvider.Items.Add($ci) | Out-Null
+            if ($p.Id -eq $cur) { $controls.CmbPiProvider.SelectedItem = $ci }
+        }
+        if (-not $controls.CmbPiProvider.SelectedItem -and $controls.CmbPiProvider.Items.Count -gt 0) { $controls.CmbPiProvider.SelectedIndex = 0 }
+        $state.Pi.Suppress = $false
+        & $piRenderStatus
+        & $piOnProviderChanged
+    }
+
+    $piDetect = {
+        $state.Pi.Scanned = $false
+        & $piRenderStatus
+        $controls.BtnPiRedetect.IsEnabled = $false
+        & $piBg { param($a) @{ Providers = @(Get-PiAgentProviders) } } @{} {
+            param($res)
+            $controls.BtnPiRedetect.IsEnabled = $true
+            if ($res.PiError) { $controls.TxtPiDetect.Text = "$($state.Strings.PiError): $($res.PiError)"; return }
+            $state.Pi.Providers = @($res.Providers)
+            $state.Pi.Scanned = $true
+            & $piRenderProviders
+            $names = @($state.Pi.Providers | Where-Object { $_.Available } | ForEach-Object { $_.Name }) -join ', '
+            & $writeLog "Pi Agent: available providers: $names" 'INFO'
+        }
+    }
+
+    $piLoadModels = {
+        if ($state.Pi.Loading) { return }
+        $state.Pi.Loading = $true
+        $controls.BtnPiLoadModels.IsEnabled = $false
+        $controls.BtnPiLoadModels.Content = $state.Strings.PiLoading
+        & $piBg { param($a) @{ Models = @(Get-OpenRouterModels -ApiKey $a.Key) } } @{ Key = $controls.TxtPiKey.Password } {
+            param($res)
+            $s = $state.Strings
+            $state.Pi.Loading = $false
+            $controls.BtnPiLoadModels.IsEnabled = $true
+            $controls.BtnPiLoadModels.Content = $s.PiLoadModels
+            if ($res.PiError) { & $writeLog "$($s.PiModelsFailed) $($res.PiError)" 'ERR'; return }
+            $all = @($res.Models)
+            # DeepSeek first (newest first), then everything else newest first
+            $state.Pi.Models = @($all | Where-Object { $_.Id -match 'deepseek' }) + @($all | Where-Object { $_.Id -notmatch 'deepseek' })
+            $def = Select-PiAgentDefaultModel -Models $all
+            if (-not $state.Pi.OrModel -or $state.Pi.OrModel -eq $script:PiAgentDefaultModel) { $state.Pi.OrModel = $def }
+            & $writeLog ($s.PiModelsLoaded -f $all.Count, $def) 'OK'
+            if ((& $piProvider) -eq 'openrouter') { & $piOnProviderChanged }
+        }
+    }
+
+    $piAppend = {
+        param([string]$Who, [string]$Text)
+        $nl = [Environment]::NewLine
+        $tb = $controls.TxtPiChat
+        if ($tb.Text.Length -gt 0) { $tb.AppendText($nl + $nl) }
+        $tb.AppendText($(if ($Text) { $Who + $nl + ($Text -replace '\r?\n', $nl) } else { $Who }))
+        $tb.ScrollToEnd()
+    }
+
+    # Pi may ask for read-only checks ("RUN: network, ping"): TechFlex runs them, shows what it checked and sends
+    # the results back, up to 3 rounds, then Pi answers. Round 9 = "no more checks, answer now".
+    $piClean = { param([string]$t) (($t -replace '\*\*', '') -replace '(?m)^#{1,6}\s*', '').Trim() }
+    $piDone = {
+        $state.Pi.Busy = $false
+        $controls.BtnPiSend.IsEnabled = $true
+        $controls.BtnPiSend.Content = $state.Strings.PiSend
+    }
+    $piAsk = {
+        param([string]$Prompt, [int]$Round)
+        # The callbacks below run later from the dispatcher, so the turn's prompt and round live in $state.
+        $state.Pi.TurnPrompt = $Prompt
+        $state.Pi.TurnRound = $Round
+        $wargs = @{ Provider = $state.Pi.TurnProvider; Model = $state.Pi.TurnModel; Key = $state.Pi.TurnKey; History = @($state.Pi.History.ToArray()); Prompt = $Prompt; Lang = $state.Lang }
+        & $piBg { param($a) @{ Reply = (Invoke-PiAgentChat -Provider $a.Provider -Model $a.Model -ApiKey $a.Key -History $a.History -Prompt $a.Prompt -Lang $a.Lang) } } $wargs {
+            param($res)
+            $s = $state.Strings
+            if ($res.PiError) {
+                & $piDone
+                $msg = if ($res.PiError -eq 'NO_KEY') { $s.PiNeedKey } elseif ($res.PiError -match 'User not found|No auth credentials|Invalid API key|\(401\)') { "$($s.PiBadKey) ($($res.PiError))" } else { [string]$res.PiError }
+                & $piAppend "$([char]0x26A0) $($s.PiError):" $msg
+                & $writeLog "Pi Agent: $msg" 'ERR'
+                return
+            }
+            $r = $res.Reply
+            $text = [string]$r.Text
+            $Round = [int]$state.Pi.TurnRound
+            $state.Pi.History.Add(@{ role = 'user'; content = [string]$state.Pi.TurnPrompt })
+            $state.Pi.History.Add(@{ role = 'assistant'; content = $text })
+            $ids = @(Get-PiAgentCheckRequest -Text $text)
+            $rest = & $piClean ($text -replace '(?im)^\s*[`*]*RUN\s*:.*$', '')
+            if ($ids.Count -gt 0 -and $Round -lt 3) {
+                if ($rest) { & $piAppend "Pi $([char]0x00B7) $($r.Model):" $rest }
+                $names = @($ids | ForEach-Object { $n = $s."PiCk_$_"; if ($n) { $n } else { $_ } }) -join ', '
+                & $piAppend "$([char]0x2315) $($s.PiChecking -f $names)" ''
+                $controls.BtnPiSend.Content = $s.PiCheckingBtn
+                & $writeLog "Pi Agent: $($s.PiChecking -f $names)" 'INFO'
+                & $piBg { param($a) @{ Out = (Invoke-PiAgentChecks -Ids $a.Ids) } } @{ Ids = $ids } {
+                    param($res2)
+                    $out = if ($res2.PiError) { "The checks failed: $($res2.PiError)" } else { [string]$res2.Out }
+                    foreach ($line in ($out -split "`r?`n" | Where-Object { $_.Trim() })) { & $writeLog "  $line" 'INFO' }
+                    $next = [int]$state.Pi.TurnRound + 1
+                    $p = "Results of the checks you asked for:`n$out"
+                    if ($next -ge 3) { $p += "`n`nNo more checks can be run now: answer with what you have." }
+                    $controls.BtnPiSend.Content = $state.Strings.PiThinking
+                    & $piAsk $p $next
+                }
+                return
+            }
+            if ($ids.Count -gt 0 -and $Round -lt 9 -and -not $rest) {
+                & $piAsk 'No more checks can be run now: answer with what you have.' 9
+                return
+            }
+            & $piDone
+            & $piAppend "Pi $([char]0x00B7) $($r.Model):" $(if ($rest) { $rest } else { & $piClean $text })
+        }
+    }
+
+    $piSend = {
+        if ($state.Pi.Busy) { return }
+        $prompt = $controls.TxtPiPrompt.Text.Trim()
+        if (-not $prompt) { return }
+        $s = $state.Strings
+        $prov = & $piProvider
+        $key = $controls.TxtPiKey.Password
+        if ($prov -eq 'openrouter' -and [string]::IsNullOrWhiteSpace($key)) {
+            [System.Windows.MessageBox]::Show($s.PiNeedKey, $s.AppTitle, 'OK', 'Information') | Out-Null
+            $controls.TxtPiKey.Focus() | Out-Null
+            return
+        }
+        $state.Pi.Busy = $true
+        $state.Pi.TurnProvider = $prov
+        $state.Pi.TurnModel = $controls.TxtPiModel.Text.Trim()
+        $state.Pi.TurnKey = $key
+        $controls.BtnPiSend.IsEnabled = $false
+        $controls.BtnPiSend.Content = $s.PiThinking
+        $controls.TxtPiPrompt.Text = ''
+        & $piAppend "$($s.PiYou):" $prompt
+        & $piAsk $prompt 0
+    }
+
+    $piSaveCfg = { Save-PiAgentConfig -Provider (& $piProvider) -Model $state.Pi.OrModel -ApiKey $controls.TxtPiKey.Password -RememberKey ([bool]$controls.ChkPiRemember.IsChecked) }
+
+    $controls.CmbPiProvider.Add_SelectionChanged({ if (-not $state.Pi.Suppress) { & $piOnProviderChanged } })
+    $controls.CmbPiModels.Add_SelectionChanged({
+        if ($state.Pi.Suppress -or -not $controls.CmbPiModels.SelectedItem) { return }
+        $state.Pi.Suppress = $true
+        $controls.TxtPiModel.Text = [string]$controls.CmbPiModels.SelectedItem.Tag
+        $state.Pi.Suppress = $false
+        if ((& $piProvider) -eq 'openrouter') { $state.Pi.OrModel = $controls.TxtPiModel.Text }
+    })
+    $controls.TxtPiModel.Add_TextChanged({ if (-not $state.Pi.Suppress -and (& $piProvider) -eq 'openrouter') { $state.Pi.OrModel = $controls.TxtPiModel.Text.Trim() } })
+    $controls.BtnPiLoadModels.Add_Click({ & $piLoadModels })
+    $controls.BtnPiRedetect.Add_Click({ & $piDetect })
+    $controls.BtnPiSend.Add_Click({ & $piSend })
+    $controls.TxtPiPrompt.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.Key -ne 'Return') { return }
+        $e.Handled = $true
+        if ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Shift) {
+            $i = $sender.CaretIndex
+            $sender.Text = $sender.Text.Insert($i, [Environment]::NewLine)
+            $sender.CaretIndex = $i + [Environment]::NewLine.Length
+        }
+        else { & $piSend }
+    })
+    $controls.BtnPiSaveKey.Add_Click({
+        $s = $state.Strings
+        try {
+            & $piSaveCfg
+            & $writeLog $(if ($controls.ChkPiRemember.IsChecked -and $controls.TxtPiKey.Password) { $s.PiKeySaved } else { $s.PiKeySessionOnly }) 'OK'
+            & $piLoadModels
+        }
+        catch { & $writeLog "Pi Agent: $($_.Exception.Message)" 'ERR' }
+    })
+    $controls.BtnPiGetKey.Add_Click({ Start-Process 'https://openrouter.ai/keys' })
+    $controls.BtnPiTerminal.Add_Click({
+        $s = $state.Strings
+        try {
+            Start-PiAgentTerminal -Provider (& $piProvider) -Model $controls.TxtPiModel.Text.Trim() -ApiKey $controls.TxtPiKey.Password
+            & $writeLog "Pi Agent: $($s.PiTerminalStarted)" 'OK'
+        }
+        catch {
+            $m = if ($_.Exception.Message -eq 'NO_PI') { $s.PiNoPi } else { $_.Exception.Message }
+            [System.Windows.MessageBox]::Show($m, $s.AppTitle, 'OK', 'Information') | Out-Null
+        }
+    })
+    $controls.BtnPiCopy.Add_Click({ if ($controls.TxtPiChat.Text -and (& $setClipboardSafe $controls.TxtPiChat.Text)) { & $writeLog $state.Strings.PiCopied 'OK' } })
+    $controls.BtnPiClear.Add_Click({ $state.Pi.History.Clear(); $controls.TxtPiChat.Text = '' })
+    $controls.NavBtnPiAgent.Add_Click({
+        & $setNavHighlight 13
+        if (-not $state.Pi.Opened) {
+            $state.Pi.Opened = $true
+            & $piDetect
+            & $piLoadModels
+        }
+        $controls.TxtPiPrompt.Focus() | Out-Null
+    })
+    # Remember the chosen provider / model (and the key, if "Remember" is on) when the window closes.
+    $window.Add_Closing({ try { if ($state.Pi.Opened) { & $piSaveCfg } } catch { } })
+
+    # ---------- Pro Tools page, Standard / Extended mode, Ctrl+K palette (#114, #115, #119, #121, #124, #135, #140, #165) ----------
+    $state.Pro = @{ Ui = $null; Busy = $false; PS = $null; Timer = $null; Last = $null; Sel = $null; Boxes = @{}; Suggest = @(); SuggestDone = $false; Suppress = $false; RunStart = $null }
+    $proUiPath = Join-Path (Join-Path $env:LOCALAPPDATA 'TechFlex-Toolkit') 'ui.json'
+    $state.Pro.Ui = @{ Mode = 'Standard'; Profile = 'all'; Favorites = @(); Recent = @() }
+    try {
+        if (Test-Path -LiteralPath $proUiPath) {
+            $j = [System.IO.File]::ReadAllText($proUiPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($j.Mode) { $state.Pro.Ui.Mode = [string]$j.Mode }
+            if ($j.Profile) { $state.Pro.Ui.Profile = [string]$j.Profile }
+            if ($j.Favorites) { $state.Pro.Ui.Favorites = @($j.Favorites | ForEach-Object { [string]$_ }) }
+            if ($j.Recent) { $state.Pro.Ui.Recent = @($j.Recent | ForEach-Object { [string]$_ }) }
+            if ($j.Theme) { $state.Pro.Ui.Theme = [string]$j.Theme }
+        }
+    }
+    catch { }
+    # A new session log, so "save workflow" (lab-flow-save) picks up only this session's actions.
+    try { Remove-Item -LiteralPath (Join-Path (Get-TfxStateDir) 'session-actions.log') -Force -ErrorAction SilentlyContinue } catch { }
+
+    $proSaveUi = {
+        try {
+            $d = Split-Path -Parent $proUiPath
+            if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+            [System.IO.File]::WriteAllText($proUiPath, ($state.Pro.Ui | ConvertTo-Json -Depth 3), [System.Text.UTF8Encoding]::new($false))
+        }
+        catch { }
+    }
+    # The theme picked last time (saved in ui.json).
+    if ($state.Pro.Ui.Theme -and $state.Pro.Ui.Theme -ne $state.Theme) { & $applyTheme $state.Pro.Ui.Theme }
+    $proProfiles = [ordered]@{
+        all        = @()
+        field      = @('network', 'hardware', 'system', 'storage', 'print', 'office', 'apps')
+        enterprise = @('enterprise', 'security', 'updates', 'apps', 'network', 'backup', 'office')
+        lab        = @('lab', 'hardware', 'storage', 'backup', 'system', 'security')
+    }
+    $proName = { param($f) if ($state.Lang -eq 'he') { ConvertTo-TfxBidiSafe $f.He } else { $f.En } }
+    $proModeText = {
+        param($f)
+        $s = $state.Strings
+        $m = switch ($f.Mode) { 'change' { $s.ProModeChange } 'launch' { $s.ProModeLaunch } default { $s.ProModeRead } }
+        if ($f.Sensitive) { $m += " | $($s.ProSensitive)" }
+        $m
+    }
+
+    $proApplyMode = {
+        $s = $state.Strings
+        $ext = $state.Pro.Ui.Mode -eq 'Extended'
+        $controls.NavBtnPro.Visibility = if ($ext) { 'Visible' } else { 'Collapsed' }
+        if ($s) {
+            $controls.TxtModeToggle.Text = if ($ext) { $s.ModeExtended } else { $s.ModeStandard }
+            $controls.BtnModeToggle.ToolTip = $s.ModeHint
+        }
+    }
+
+    $proRenderFav = {
+        $s = $state.Strings
+        $controls.PanelProFav.Children.Clear()
+        $make = {
+            param([string]$Label, [string[]]$Ids)
+            if (-not $Ids -or $Ids.Count -eq 0) { return }
+            $t = [System.Windows.Controls.TextBlock]::new(); $t.Text = $Label; $t.VerticalAlignment = 'Center'; $t.Margin = [System.Windows.Thickness]::new(0, 0, 8, 4); $t.FontSize = 11.5
+            $t.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'TextMuted')
+            $controls.PanelProFav.Children.Add($t) | Out-Null
+            foreach ($id in $Ids) {
+                $f = Get-TfxProFeatures | Where-Object Id -eq $id | Select-Object -First 1
+                if (-not $f) { continue }
+                $b = [System.Windows.Controls.Button]::new(); $b.Style = $window.FindResource('FluentButton')
+                $b.Content = & $proName $f; $b.Tag = $id; $b.Padding = [System.Windows.Thickness]::new(10, 3, 10, 3); $b.Margin = [System.Windows.Thickness]::new(0, 0, 6, 4); $b.FontSize = 11.5
+                $b.ToolTip = $id
+                $b.Add_Click({ param($sender, $e) & $proSelect ([string]$sender.Tag) })
+                $controls.PanelProFav.Children.Add($b) | Out-Null
+            }
+        }
+        & $make $s.ProFavorites @($state.Pro.Ui.Favorites | Select-Object -First 8)
+        & $make $s.ProRecent @($state.Pro.Ui.Recent | Where-Object { $_ -notin $state.Pro.Ui.Favorites } | Select-Object -First 5)
+    }
+
+    $proRenderSuggest = {
+        $s = $state.Strings
+        $controls.PanelProSuggest.Children.Clear()
+        if (-not $state.Pro.Suggest -or $state.Pro.Suggest.Count -eq 0) { return }
+        $t = [System.Windows.Controls.TextBlock]::new(); $t.Text = $s.ProSuggested; $t.VerticalAlignment = 'Center'; $t.Margin = [System.Windows.Thickness]::new(0, 0, 8, 4); $t.FontSize = 11.5; $t.FontWeight = 'SemiBold'
+        $t.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
+        $controls.PanelProSuggest.Children.Add($t) | Out-Null
+        foreach ($sg in $state.Pro.Suggest) {
+            $f = Get-TfxProFeatures | Where-Object Id -eq $sg.Id | Select-Object -First 1
+            if (-not $f) { continue }
+            $b = [System.Windows.Controls.Button]::new(); $b.Style = $window.FindResource('AccentButton')
+            $b.Content = & $proName $f; $b.Tag = $sg.Id; $b.ToolTip = $sg.Why
+            $b.Padding = [System.Windows.Thickness]::new(10, 3, 10, 3); $b.Margin = [System.Windows.Thickness]::new(0, 0, 6, 4); $b.FontSize = 11.5
+            $b.Add_Click({ param($sender, $e) & $proSelect ([string]$sender.Tag) })
+            $controls.PanelProSuggest.Children.Add($b) | Out-Null
+        }
+    }
+
+    $proRefresh = {
+        if ($state.Pro.Suppress) { return }
+        $s = $state.Strings
+        $q = $controls.TxtProSearch.Text
+        $cat = if ($controls.CmbProCat.SelectedItem) { [string]$controls.CmbProCat.SelectedItem.Tag } else { '' }
+        $cats = $proProfiles[$state.Pro.Ui.Profile]
+        $list = @(Find-TfxPro -Query $q | Where-Object { (-not $cat -or $_.Cat -eq $cat) -and (-not $cats -or $cats.Count -eq 0 -or $_.Cat -in $cats) })
+        $bc = [System.Windows.Media.BrushConverter]::new()
+        # Brushes and names made once, not three brushes and a bidi pass per row (582 rows).
+        $modeBrush = if ($state.ThemeIsLight) {
+            @{ change = $bc.ConvertFromString('#FFEDD5'); launch = $bc.ConvertFromString('#DBEAFE'); read = $bc.ConvertFromString('#DCFCE7') }
+        } else {
+            @{ change = $bc.ConvertFromString('#7C2D12'); launch = $bc.ConvertFromString('#1E3A8A'); read = $bc.ConvertFromString('#14532D') }
+        }
+        $modeFg = if ($state.ThemeIsLight) {
+            @{ change = $bc.ConvertFromString('#9A3412'); launch = $bc.ConvertFromString('#1E40AF'); read = $bc.ConvertFromString('#166534') }
+        } else {
+            @{ change = $bc.ConvertFromString('#F8FAFC'); launch = $bc.ConvertFromString('#F8FAFC'); read = $bc.ConvertFromString('#F8FAFC') }
+        }
+        foreach ($b in @($modeBrush.Values) + @($modeFg.Values)) { $b.Freeze() }
+        if (-not $state.Pro.NameCache -or $state.Pro.NameCacheLang -ne $state.Lang) { $state.Pro.NameCache = @{}; $state.Pro.NameCacheLang = $state.Lang }
+        $nameCache = $state.Pro.NameCache
+        $controls.LstPro.Items.Clear()
+        foreach ($f in $list) {
+            $row = [System.Windows.Controls.StackPanel]::new(); $row.Orientation = 'Horizontal'
+            $badge = [System.Windows.Controls.Border]::new(); $badge.CornerRadius = [System.Windows.CornerRadius]::new(4); $badge.Padding = [System.Windows.Thickness]::new(5, 0, 5, 0); $badge.Margin = [System.Windows.Thickness]::new(0, 2, 8, 2); $badge.MinWidth = 54
+            $badge.Background = $(if ($f.Mode -eq 'change') { $modeBrush.change } elseif ($f.Mode -eq 'launch') { $modeBrush.launch } else { $modeBrush.read })
+            $bt = [System.Windows.Controls.TextBlock]::new(); $bt.FontSize = 10; $bt.FontWeight = 'SemiBold'; $bt.Foreground = $(if ($f.Mode -eq 'change') { $modeFg.change } elseif ($f.Mode -eq 'launch') { $modeFg.launch } else { $modeFg.read }); $bt.HorizontalAlignment = 'Center'
+            $bt.Text = switch ($f.Mode) { 'change' { $s.ProModeChange } 'launch' { $s.ProModeLaunch } default { $s.ProModeRead } }
+            $badge.Child = $bt
+            $tx = [System.Windows.Controls.TextBlock]::new(); $nm = $nameCache[$f.Id]; if ($null -eq $nm) { $nm = & $proName $f; $nameCache[$f.Id] = $nm }
+            $tx.Text = $nm + $(if ($f.Sensitive) { '  ' + [char]0x26A0 } else { '' }); $tx.FontSize = 12.5; $tx.TextTrimming = 'CharacterEllipsis'; $tx.VerticalAlignment = 'Center'
+            $row.Children.Add($badge) | Out-Null; $row.Children.Add($tx) | Out-Null
+            $li = [System.Windows.Controls.ListBoxItem]::new(); $li.Content = $row; $li.Tag = $f.Id; $li.ToolTip = "$($f.Id)  |  $($script:TfxProCats[$f.Cat].En)"
+            if ($state.Pro.Ui.Favorites -contains $f.Id) { $tx.FontWeight = 'SemiBold' }
+            $controls.LstPro.Items.Add($li) | Out-Null
+            if ($state.Pro.Sel -and $f.Id -eq $state.Pro.Sel.Id) { $controls.LstPro.SelectedItem = $li }
+        }
+        $controls.TxtProCount.Text = [string]::Format($s.ProCount, $list.Count, @(Get-TfxProFeatures).Count)
+    }
+
+    $proShow = {
+        param($f)
+        $s = $state.Strings
+        $state.Pro.Sel = $f
+        $controls.PanelProParams.Children.Clear()
+        $state.Pro.Boxes = @{}
+        if (-not $f) { $controls.TxtProTitle.Text = $s.ProNoSelection; $controls.TxtProMeta.Text = ''; $controls.TxtProPlan.Text = ''; return }
+        $controls.TxtProTitle.Text = & $proName $f
+        $catName = if ($state.Lang -eq 'he') { ConvertTo-TfxBidiSafe $script:TfxProCats[$f.Cat].He } else { $script:TfxProCats[$f.Cat].En }
+        $controls.TxtProMeta.Text = "$(& $proModeText $f)  |  $catName  |  $($f.Id)$(if ($f.Refs) { "  |  #$($f.Refs -replace ',', ' #')" })"
+        $controls.TxtProPlan.Text = if ($f.Mode -eq 'change') { "$($s.ProPlanLabel)`r`n$($f.Plan)" } elseif ($f.Sensitive) { $s.ProSensitiveWarn } else { $s.ProReadNote }
+        $controls.BtnProPreview.IsEnabled = $f.Mode -eq 'change'
+        $controls.BtnProFav.Content = if ($state.Pro.Ui.Favorites -contains $f.Id) { $s.ProFavRemove } else { $s.ProFavAdd }
+        foreach ($p in $f.Params) {
+            $g = [System.Windows.Controls.Grid]::new(); $g.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
+            $c1 = [System.Windows.Controls.ColumnDefinition]::new(); $c1.Width = [System.Windows.GridLength]::new(130)
+            $g.ColumnDefinitions.Add($c1); $g.ColumnDefinitions.Add([System.Windows.Controls.ColumnDefinition]::new())
+            $l = [System.Windows.Controls.TextBlock]::new(); $l.Text = $p; $l.VerticalAlignment = 'Center'; $l.FontSize = 12
+            $secret = $p -match 'Pass|Secret|Key$'
+            $box = if ($secret) { [System.Windows.Controls.PasswordBox]::new() } else { [System.Windows.Controls.TextBox]::new() }
+            $box.Height = 30; $box.FlowDirection = 'LeftToRight'; $box.Padding = [System.Windows.Thickness]::new(6, 3, 6, 3)
+            $box.SetResourceReference([System.Windows.Controls.Control]::BackgroundProperty, 'BgInput')
+            $box.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, 'TextPrimary')
+            $box.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, 'BorderBrushSubtle')
+            if (-not $secret -and $state.Pro.Last -and $state.Pro.Last.Id -eq $f.Id -and $state.Pro.Last.Args.ContainsKey($p)) { $box.Text = [string]$state.Pro.Last.Args[$p] }
+            [System.Windows.Controls.Grid]::SetColumn($box, 1)
+            $g.Children.Add($l) | Out-Null; $g.Children.Add($box) | Out-Null
+            $controls.PanelProParams.Children.Add($g) | Out-Null
+            $state.Pro.Boxes[$p] = $box
+        }
+    }
+
+    $proSelect = {
+        param([string]$Id)
+        $f = Get-TfxProFeatures | Where-Object Id -eq $Id | Select-Object -First 1
+        if (-not $f) { return }
+        & $proOpen
+        foreach ($it in $controls.LstPro.Items) { if ($it.Tag -eq $Id) { $controls.LstPro.SelectedItem = $it; $controls.LstPro.ScrollIntoView($it); break } }
+        if (-not $state.Pro.Sel -or $state.Pro.Sel.Id -ne $Id) { & $proShow $f }
+    }
+
+    $proCollectArgs = {
+        $h = @{}
+        foreach ($k in $state.Pro.Boxes.Keys) {
+            $b = $state.Pro.Boxes[$k]
+            $v = if ($b -is [System.Windows.Controls.PasswordBox]) { $b.Password } else { $b.Text.Trim() }
+            if ($v) { $h[$k] = $v }
+        }
+        $h
+    }
+
+    $proSetBusy = {
+        param([bool]$Busy)
+        $state.Pro.Busy = $Busy
+        $controls.BtnProRun.IsEnabled = -not $Busy
+        $controls.BtnProPreview.IsEnabled = (-not $Busy) -and $state.Pro.Sel -and $state.Pro.Sel.Mode -eq 'change'
+        $controls.BtnProCancel.IsEnabled = $Busy
+    }
+
+    $proRun = {
+        param([string]$Id, [bool]$Dry, [hashtable]$ArgsH)
+        $s = $state.Strings
+        if ($state.Pro.Busy) { & $writeLog $s.ProBusy 'WARN'; return }
+        $f = Get-TfxProFeatures | Where-Object Id -eq $Id | Select-Object -First 1
+        if (-not $f) { return }
+        if (-not $ArgsH) { $ArgsH = @{} }
+        $missing = @($f.Params | Where-Object { -not $ArgsH.ContainsKey($_) })
+        if ($missing.Count -gt 0 -and $f.Mode -ne 'read' -and -not $Dry) {
+            $r = [System.Windows.MessageBox]::Show(([string]::Format($s.ProParamsMissing, ($missing -join ', '))), $s.AppTitle, 'YesNo', 'Question')
+            if ($r -ne 'Yes') { return }
+        }
+        if ($f.Mode -eq 'change' -and -not $Dry) {
+            $msg = "$($s.ProConfirm)`r`n`r`n$($f.Plan)"
+            if ($f.Sensitive) { $msg += "`r`n`r`n$($s.ProSensitiveWarn)" }
+            if ([System.Windows.MessageBox]::Show($msg, "$($s.AppTitle) - $(& $proName $f)", 'YesNo', 'Warning') -ne 'Yes') { return }
+        }
+        elseif ($f.Sensitive -and -not $Dry) {
+            if ([System.Windows.MessageBox]::Show($s.ProSensitiveWarn, $s.AppTitle, 'OKCancel', 'Warning') -ne 'OK') { return }
+        }
+        $state.Pro.Last = @{ Id = $Id; Dry = $Dry; Args = $ArgsH }
+        $state.Pro.Ui.Recent = @(@($Id) + @($state.Pro.Ui.Recent | Where-Object { $_ -ne $Id }) | Select-Object -First 12)
+        & $proSaveUi
+        & $proRenderFav
+        & $proSetBusy $true
+        $controls.TxtProOut.Text = [string]::Format($s.ProRunning, (& $proName $f)) + $(if ($Dry) { "  [$($s.ProDryRunTag)]" } else { '' })
+        & $writeLog ("Pro: " + [string]::Format($s.ProRunning, $Id)) 'INFO'
+        $bg = [powershell]::Create()
+        $bg.AddScript({
+            param($m, $id, $dry, $a)
+            . (Join-Path $m 'pro.ps1')
+            try { Invoke-TfxPro -Id $id -DryRun:$dry -Arguments $a } catch { "ERROR: $($_.Exception.Message)" }
+        }).AddArgument($script:ModulesDir).AddArgument($Id).AddArgument($Dry).AddArgument($ArgsH) | Out-Null
+        $state.Pro.PS = $bg
+        $state.Pro.RunStart = Get-Date
+        $t = [System.Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromMilliseconds(200)
+        $t.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke(); Id = $Id; Sens = [bool]$f.Sensitive }
+        $state.Pro.Timer = $t
+        $t.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            $s = $state.Strings
+            if (-not $tg.Handle.IsCompleted) {
+                $sec = [int]((Get-Date) - $state.Pro.RunStart).TotalSeconds
+                if ($sec -gt 0 -and $controls.TxtProOut.Text -notmatch "`n") { $controls.TxtProOut.Text = ($controls.TxtProOut.Text -replace '\s+\(\d+ s\)$', '') + " ($sec s)" }
+                return
+            }
+            $sender.Stop()
+            $txt = ''
+            try { $txt = (@($tg.PS.EndInvoke($tg.Handle)) | ForEach-Object { "$_" }) -join "`r`n" }
+            catch { $txt = if ($state.Pro.Cancelled) { '' } else { "ERROR: $($_.Exception.Message)" } }
+            try { $tg.PS.Dispose() } catch { }
+            $state.Pro.PS = $null
+            if ($state.Pro.Cancelled) { $txt = "$txt`r`n$($s.ProCancelled)".Trim(); $state.Pro.Cancelled = $false }
+            $controls.TxtProOut.Text = $txt
+            & $proSetBusy $false
+            & $writeLog ("Pro: " + [string]::Format($s.ProDone, $tg.Id)) $(if ($txt -match '^ERROR:') { 'ERR' } else { 'OK' })
+        })
+        $t.Start()
+    }
+
+    $proCancel = {
+        if (-not $state.Pro.Busy -or -not $state.Pro.PS) { return }
+        $state.Pro.Cancelled = $true
+        try { $state.Pro.PS.BeginStop($null, $null) | Out-Null } catch { }
+        & $writeLog $state.Strings.ProCancelled 'WARN'
+    }
+
+    $proSuggestScan = {
+        # Background read-only sampling at first open (#115, #131): a few cheap signals that point at a Pro tool.
+        $bg = [powershell]::Create()
+        $bg.AddScript({
+            $out = [System.Collections.Generic.List[object]]::new()
+            try { $c = Get-Volume -DriveLetter C -ErrorAction Stop; if ($c.SizeRemaining / $c.Size -lt 0.15) { $out.Add(@{ Id = 'sto-bloat'; Why = "C: $([math]::Round($c.SizeRemaining / 1GB, 1)) GB free" }) } } catch { }
+            try { if (@(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object ConfigManagerErrorCode).Count) { $out.Add(@{ Id = 'hw-pnp-errors'; Why = 'Device Manager errors' }) } } catch { }
+            try { $d = Get-MpComputerStatus -ErrorAction Stop; if (-not $d.RealTimeProtectionEnabled -or $d.AntivirusSignatureAge -gt 3) { $out.Add(@{ Id = 'sec-defender'; Why = 'Defender off or out of date' }) } } catch { }
+            try {
+                $os = Get-CimInstance Win32_OperatingSystem
+                $hb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled
+                if (((Get-Date) - $os.LastBootUpTime).TotalDays -gt 14 -and $hb -eq 1) { $out.Add(@{ Id = 'hw-faststartup'; Why = 'Kernel uptime over 14 days with Fast Startup on' }) }
+                if ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize -lt 0.1) { $out.Add(@{ Id = 'hw-leaks'; Why = 'RAM over 90% used' }) }
+            }
+            catch { }
+            if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { $out.Add(@{ Id = 'sys-reboots'; Why = 'Restart pending' }) }
+            try { if (@(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41, 1001; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 3 -ErrorAction Stop).Count) { $out.Add(@{ Id = 'sys-dumps'; Why = 'Crash or power loss in the last 7 days' }) } } catch { }
+            , $out.ToArray()
+        }) | Out-Null
+        $t = [System.Windows.Threading.DispatcherTimer]::new()
+        $t.Interval = [TimeSpan]::FromMilliseconds(300)
+        $t.Tag = @{ PS = $bg; Handle = $bg.BeginInvoke() }
+        $t.Add_Tick({
+            param($sender, $e)
+            $tg = $sender.Tag
+            if (-not $tg.Handle.IsCompleted) { return }
+            $sender.Stop()
+            try { $state.Pro.Suggest = @($tg.PS.EndInvoke($tg.Handle) | ForEach-Object { $_ }) } catch { $state.Pro.Suggest = @() }
+            $tg.PS.Dispose()
+            & $proRenderSuggest
+        })
+        $t.Start()
+    }
+
+    $proOpen = {
+        & $setNavHighlight 14
+        if (-not $state.Pro.SuggestDone) { $state.Pro.SuggestDone = $true; & $proSuggestScan }
+        if ($controls.LstPro.Items.Count -eq 0) { & $proRefresh }
+    }
+
+    $proApplyLang = {
+        $s = $state.Strings
+        $state.Pro.Suppress = $true
+        $controls.TxtNavPro.Text = $s.ProNav
+        $controls.TxtProHeader.Text = $s.ProHeader
+        $controls.TxtProSubheader.Text = $s.ProSubheader
+        $controls.TxtProSearch.ToolTip = $s.ProSearchHint
+        $controls.ChkProDryRun.Content = $s.ProDryRun
+        $controls.ChkProDryRun.ToolTip = $s.ProDryRunHint
+        $controls.BtnProRun.Content = $s.ProRun
+        $controls.BtnProPreview.Content = $s.ProPreview
+        $controls.BtnProCancel.Content = $s.ProCancel
+        $controls.BtnProCopy.Content = $s.ProCopy
+        $controls.BtnProCopyRedacted.Content = $s.ProCopyRedacted
+        $controls.BtnProSave.Content = $s.ProSave
+        $selCat = if ($controls.CmbProCat.SelectedItem) { [string]$controls.CmbProCat.SelectedItem.Tag } else { '' }
+        $controls.CmbProCat.Items.Clear()
+        $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Content = $s.ProCatAll; $ci.Tag = ''; $controls.CmbProCat.Items.Add($ci) | Out-Null
+        foreach ($k in $script:TfxProCats.Keys) {
+            $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Tag = $k
+            $ci.Content = $(if ($state.Lang -eq 'he') { ConvertTo-TfxBidiSafe "$($script:TfxProCats[$k].He) ($(@(Get-TfxProFeatures -Cat $k).Count))" } else { "$($script:TfxProCats[$k].En) ($(@(Get-TfxProFeatures -Cat $k).Count))" })
+            $controls.CmbProCat.Items.Add($ci) | Out-Null
+            if ($k -eq $selCat) { $controls.CmbProCat.SelectedItem = $ci }
+        }
+        if (-not $controls.CmbProCat.SelectedItem) { $controls.CmbProCat.SelectedIndex = 0 }
+        $controls.CmbProProfile.Items.Clear()
+        foreach ($k in $proProfiles.Keys) {
+            $ci = [System.Windows.Controls.ComboBoxItem]::new(); $ci.Tag = $k
+            $ci.Content = switch ($k) { 'field' { $s.ProProfileField } 'enterprise' { $s.ProProfileEnterprise } 'lab' { $s.ProProfileLab } default { $s.ProProfileAll } }
+            $controls.CmbProProfile.Items.Add($ci) | Out-Null
+            if ($k -eq $state.Pro.Ui.Profile) { $controls.CmbProProfile.SelectedItem = $ci }
+        }
+        $controls.CmbProProfile.ToolTip = $s.ProProfileHint
+        $state.Pro.Suppress = $false
+        & $proApplyMode
+        & $proRenderFav
+        & $proRenderSuggest
+        if ($controls.LstPro.Items.Count -gt 0) { & $proRefresh }
+        & $proShow $state.Pro.Sel
+        if ($state.ActivePage -eq 14) { & $setNavHighlight 14 }
+    }
+
+    $controls.BtnModeToggle.Add_Click({
+        $state.Pro.Ui.Mode = if ($state.Pro.Ui.Mode -eq 'Extended') { 'Standard' } else { 'Extended' }
+        & $proSaveUi
+        & $proApplyMode
+        if ($state.Pro.Ui.Mode -eq 'Extended') { & $proOpen; $controls.TxtProSearch.Focus() | Out-Null }
+        elseif ($state.ActivePage -eq 14) { & $setNavHighlight 0 }
+    })
+    $controls.NavBtnPro.Add_Click({ & $proOpen; $controls.TxtProSearch.Focus() | Out-Null })
+    $controls.TxtProSearch.Add_TextChanged({ & $proRefresh })
+    $controls.TxtProSearch.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.Key -eq 'Down' -and $controls.LstPro.Items.Count -gt 0) { $controls.LstPro.SelectedIndex = 0; ($controls.LstPro.ItemContainerGenerator.ContainerFromIndex(0)).Focus() | Out-Null; $e.Handled = $true }
+        elseif ($e.Key -eq 'Return' -and $controls.LstPro.Items.Count -gt 0) { $controls.LstPro.SelectedIndex = 0; $e.Handled = $true }
+    })
+    $controls.CmbProCat.Add_SelectionChanged({ & $proRefresh })
+    $controls.CmbProProfile.Add_SelectionChanged({
+        if ($state.Pro.Suppress -or -not $controls.CmbProProfile.SelectedItem) { return }
+        $state.Pro.Ui.Profile = [string]$controls.CmbProProfile.SelectedItem.Tag
+        & $proSaveUi
+        & $proRefresh
+    })
+    $controls.LstPro.Add_SelectionChanged({
+        $it = $controls.LstPro.SelectedItem
+        if (-not $it) { return }
+        $f = Get-TfxProFeatures | Where-Object Id -eq ([string]$it.Tag) | Select-Object -First 1
+        if (-not $state.Pro.Sel -or $state.Pro.Sel.Id -ne $f.Id) { & $proShow $f }
+    })
+    $controls.LstPro.Add_MouseDoubleClick({ if ($state.Pro.Sel) { & $proRun $state.Pro.Sel.Id ([bool]$controls.ChkProDryRun.IsChecked) (& $proCollectArgs) } })
+    $controls.LstPro.Add_PreviewKeyDown({
+        param($sender, $e)
+        if ($e.Key -eq 'Return' -and $state.Pro.Sel) { $e.Handled = $true; & $proRun $state.Pro.Sel.Id ([bool]$controls.ChkProDryRun.IsChecked) (& $proCollectArgs) }
+    })
+    $controls.BtnProRun.Add_Click({ if ($state.Pro.Sel) { & $proRun $state.Pro.Sel.Id ([bool]$controls.ChkProDryRun.IsChecked) (& $proCollectArgs) } else { $controls.TxtProOut.Text = $state.Strings.ProNoSelection } })
+    $controls.BtnProPreview.Add_Click({ if ($state.Pro.Sel) { & $proRun $state.Pro.Sel.Id $true (& $proCollectArgs) } })
+    $controls.BtnProCancel.Add_Click({ & $proCancel })
+    $controls.BtnProFav.Add_Click({
+        $f = $state.Pro.Sel; if (-not $f) { return }
+        if ($state.Pro.Ui.Favorites -contains $f.Id) { $state.Pro.Ui.Favorites = @($state.Pro.Ui.Favorites | Where-Object { $_ -ne $f.Id }) }
+        else { $state.Pro.Ui.Favorites = @(@($state.Pro.Ui.Favorites) + $f.Id | Select-Object -Last 8) }
+        & $proSaveUi
+        $controls.BtnProFav.Content = if ($state.Pro.Ui.Favorites -contains $f.Id) { $state.Strings.ProFavRemove } else { $state.Strings.ProFavAdd }
+        & $proRenderFav
+    })
+    $controls.BtnProCopy.Add_Click({
+        if ($state.Pro.Last -and (Get-TfxProFeatures | Where-Object { $_.Id -eq $state.Pro.Last.Id -and $_.Sensitive })) {
+            if ([System.Windows.MessageBox]::Show($state.Strings.ProSensitiveWarn, $state.Strings.AppTitle, 'OKCancel', 'Warning') -ne 'OK') { return }
+        }
+        if (& $setClipboardSafe $controls.TxtProOut.Text) { & $writeLog $state.Strings.ProCopied 'OK' }
+    })
+    $controls.BtnProCopyRedacted.Add_Click({ if (& $setClipboardSafe (ConvertTo-TfxRedacted $controls.TxtProOut.Text)) { & $writeLog $state.Strings.ProCopiedRedacted 'OK' } })
+    $controls.BtnProSave.Add_Click({
+        if (-not $controls.TxtProOut.Text) { return }
+        $id = if ($state.Pro.Last) { $state.Pro.Last.Id } else { 'pro' }
+        $f = Join-Path (Get-TfxReportDir) ("{0}-{1}.txt" -f $id, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        [System.IO.File]::WriteAllText($f, $controls.TxtProOut.Text, [System.Text.UTF8Encoding]::new($true))
+        & $writeLog "$($state.Strings.ProSaved) $f" 'OK'
+    })
+
+    # Keyboard-first workflow (#135): Ctrl+K search, Ctrl+R repeat, Esc cancel, Ctrl+1..9 pages, F5 refresh.
+    $window.Add_PreviewKeyDown({
+        param($sender, $e)
+        $ctrl = ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0
+        $k = if ($e.Key -eq 'System') { $e.SystemKey } else { $e.Key }
+        if ($ctrl -and $k -eq 'K') {
+            $e.Handled = $true
+            & $proOpen
+            $controls.TxtProSearch.Focus() | Out-Null
+            $controls.TxtProSearch.SelectAll()
+        }
+        elseif ($ctrl -and $k -eq 'R') {
+            $e.Handled = $true
+            if ($state.Pro.Last -and -not $state.Pro.Busy) { & $proSelect $state.Pro.Last.Id; & $proRun $state.Pro.Last.Id $state.Pro.Last.Dry $state.Pro.Last.Args }
+        }
+        elseif ($k -eq 'Escape' -and $state.Pro.Busy) { $e.Handled = $true; & $proCancel }
+        elseif ($k -eq 'F5') { $e.Handled = $true; & $refreshSysInfoAsync; & $writeLog 'System info refreshed.' 'INFO' }
+        elseif ($ctrl -and $k -ge [System.Windows.Input.Key]::D1 -and $k -le [System.Windows.Input.Key]::D9) {
+            $order = @($controls.NavBtnNetwork, $controls.NavBtnDiagnostics, $controls.NavBtnRemote, $controls.NavBtnToolbox, $controls.NavBtnPiAgent, $controls.NavBtnSoftware, $controls.NavBtnOffice, $controls.NavBtnIso, $controls.NavBtnSysTools)
+            $b = $order[[int]$k - [int][System.Windows.Input.Key]::D1]
+            if ($b) { $e.Handled = $true; $b.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
+        }
+    })
+    $window.Add_Closing({ try { if ($state.Pro.PS) { $state.Pro.PS.Stop() } } catch { } })
+
+    $controls.BtnWinMin.Add_Click({ $window.WindowState = 'Minimized' })
+    $controls.BtnWinMax.Add_Click({ $window.WindowState = if ($window.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' } })
+    $controls.BtnWinClose.Add_Click({ $window.Close() })
+    $window.Add_StateChanged({
+        # A chromeless window spills past the screen edge when maximised; pad it back in.
+        $max = $window.WindowState -eq 'Maximized'
+        $controls.OuterHost.Padding = if ($max) { [System.Windows.Thickness]::new(7) } else { [System.Windows.Thickness]::new(0) }
+        $controls.OuterHost.BorderThickness = if ($max) { [System.Windows.Thickness]::new(0) } else { [System.Windows.Thickness]::new(1) }
+        $controls.BtnWinMax.Content = if ($max) { [string][char]0xE923 } else { [string][char]0xE922 }
+    })
+
+    # Start full-screen on both regular Windows and compact WinPE desktops.
+    $window.WindowState = 'Maximized'
+
+    $window.Add_Loaded({
+        $logoFile = Join-Path $script:AppRoot 'assets\logo.png'
+        if (Test-Path -LiteralPath $logoFile) {
+            $controls.ImgHeaderLogo.Source = [System.Windows.Media.Imaging.BitmapImage]::new([Uri]$logoFile)
+        }
+        $sideFile = Join-Path $script:AppRoot 'assets\sidebar_accent.png'
+        if (Test-Path -LiteralPath $sideFile) {
+            $controls.ImgSidebarAccent.Source = [System.Windows.Media.Imaging.BitmapImage]::new([Uri]$sideFile)
+        }
+        & $applyLanguage $state.Lang
+        & $setNavHighlight 0
+        & $writeLog "TechFlex Toolkit initialized. AppRoot: $script:AppRoot" 'OK'
+        if ($OnLoaded) {
+            & $OnLoaded $window $controls $state $applyLanguage $setNavHighlight $writeLog $renderDiagnostics $renderAiResult $applyTheme
+        }
+    })
+
+    # Keep a recoverable WPF event error from tearing down the whole Toolkit window.
+    $window.Dispatcher.add_UnhandledException({
+        param($sender, $e)
+        try { & $writeLog "UI event error: $($e.Exception.Message)" 'ERR' } catch { }
+        try {
+            $message = if ($state.Lang -eq 'he') { "אירעה שגיאה במסך: $($e.Exception.Message)`nהחלון נשאר פתוח; אפשר לעבור למסך אחר ולנסות שוב." } else { "A screen error occurred: $($e.Exception.Message)`nThe window is still open; you can switch pages and try again." }
+            [System.Windows.MessageBox]::Show($message, $state.Strings.AppTitle, 'OK', 'Warning') | Out-Null
+        } catch { }
+        $e.Handled = $true
+    })
+
+    $window.ShowDialog() | Out-Null
+}
+
+# Only auto-launch if not dot-sourced for screenshot/test harness
+if ($MyInvocation.InvocationName -ne '.') {
+    Start-TechFlexGui
+}

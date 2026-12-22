@@ -1,0 +1,2 @@
+# Keep the upstream files byte for byte: Windows PowerShell 5.1 needs their exact encoding.
+* -text

@@ -9,7 +9,7 @@ A rifle ballistic calculator built for a phone. Set range, wind, shot angle and 
 
 ## IT Tools
 
-- [`IT Tools/techflex-toolkit/`](IT%20Tools/techflex-toolkit/) – a dark academia restyle of the TechFlex Toolkit page, separate from the calculator and under its own AGPL-3.0 licence.
+- [`IT Tools/techflex-toolkit/`](IT%20Tools/techflex-toolkit/) – a local copy of the TechFlex Toolkit for Windows PCs, plus its web page in a dark academia theme. Separate from the calculator and under its own AGPL-3.0 licence.
 
 ## Running it
 

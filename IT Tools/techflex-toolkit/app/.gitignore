@@ -1,0 +1,6 @@
+# Large installers and private data stay on the PC or USB stick.
+OfflineApps/*
+OfflineOffice/*
+OfflineISOs/*
+AiMemory/*
+!.gitkeep
