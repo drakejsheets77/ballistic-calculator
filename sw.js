@@ -1,7 +1,7 @@
 /* Offline support: keeps the app's files on the phone so it opens with no signal.
    Serves the saved copy at once and refreshes it in the background, so an
    update shows up on the next launch. Bump CACHE when the file list changes. */
-const CACHE = 'ballistic-v1';
+const CACHE = 'ballistic-v2';
 const FILES = ['./', 'index.html', 'solver.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
   'fonts/Barlow-400.woff2', 'fonts/Barlow-500.woff2', 'fonts/Barlow-600.woff2', 'fonts/Barlow-700.woff2',

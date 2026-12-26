@@ -137,6 +137,8 @@ legend{font:700 26px/1.1 "Barlow Condensed",sans-serif;padding:0 8px 0 0}
 .warn{color:var(--red);font-weight:600}
 .box{border-top:1px solid var(--fdeln);margin-top:16px;padding-top:12px}
 textarea{width:100%;font:16px/1.4 Barlow,system-ui,sans-serif;color:var(--ink);background:var(--fld);border:1.5px solid var(--fdeln);border-radius:8px;padding:8px 10px;margin:8px 0}
+.errbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:3px solid var(--red);padding:12px max(4vw,16px) 16px;box-shadow:0 -6px 20px rgba(0,0,0,.2)}
+.errbar p{font-size:15px;margin-bottom:8px;overflow-wrap:anywhere}
 details{border-top:2px solid var(--ink);padding-top:10px;margin-top:28px}
 summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
 details ul{padding-left:20px;margin:6px 0 0;max-width:75ch}
@@ -144,6 +146,41 @@ details li{margin-bottom:4px}
 </style>
 </head>
 <body>
+<div class="errbar" id="errBar" hidden role="alert">
+  <p id="errTxt"></p>
+  <div class="prow"><button type="button" id="errCopy">Copy details</button><button type="button" id="errReset">Reset settings</button><button type="button" id="errClose">Dismiss</button></div>
+</div>
+<script>
+{
+  const E = window.__errs = [];
+  const same = f => !f || f.startsWith(location.origin);
+  window.__showErr = () => {
+    const b = document.getElementById('errBar');
+    if (!b || !E.length) return;
+    b.hidden = false;
+    document.getElementById('errTxt').textContent = 'Something went wrong: ' + E.slice(-3).join(' · ');
+  };
+  window.__report = m => { E.push(String(m).slice(0, 300)); window.__showErr(); };
+  addEventListener('error', e => {
+    const t = e.target;
+    if (t && t !== window && (t.src || t.href)) { if (same(t.src || t.href)) window.__report('Couldn’t load ' + String(t.src || t.href).split('/').pop()); return; }
+    if (!e.message || e.message === 'Script error.' || !same(e.filename)) return;
+    window.__report(e.message + (e.lineno ? ' (line ' + e.lineno + ')' : ''));
+  }, true);
+  addEventListener('unhandledrejection', e => { const r = e.reason; if (r && r.stack && !String(r.stack).includes(location.origin)) return; window.__report('Promise: ' + (r && r.message || r)); });
+  addEventListener('DOMContentLoaded', () => window.__showErr());
+  document.addEventListener('click', async e => {
+    const id = e.target && e.target.id;
+    if (id === 'errClose') document.getElementById('errBar').hidden = true;
+    if (id === 'errCopy') { const t = 'Ballistic app error\n' + navigator.userAgent + '\n' + location.href + '\n' + E.join('\n'); try { await navigator.clipboard.writeText(t); e.target.textContent = 'Copied'; } catch { document.getElementById('errTxt').textContent = t; } }
+    if (id === 'errReset' || id === 'resetBtn') {
+      if (e.target.dataset.armed !== '1') { e.target.dataset.armed = '1'; e.target.textContent = 'Tap again to reset'; return; }
+      try { localStorage.removeItem('ballistic.state.v1'); localStorage.setItem('ballistic.reset.v1', '1'); } catch {}
+      location.reload();
+    }
+  });
+}
+</script>
 <button class="mini" id="mini" type="button" aria-label="Back to the solution"><span id="mR">600 yd</span><span>Elev <b id="mE">U 0.0</b></span><span>Wind <b id="mW">0.0</b></span><span id="mU">mil</span></button>
 
 <section class="band hero">
@@ -330,6 +367,10 @@ details li{margin-bottom:4px}
         <div><label for="az">Shooting toward</label><div class="in"><input type="number" id="az" inputmode="decimal" step="any" min="0" max="360"><span>° bearing</span></div></div>
       </div>
       <p class="hint" style="margin-top:6px">Southern latitudes are negative. Bearing: 0 north, 90 east.</p>
+      <div class="box">
+        <button type="button" id="resetBtn">Reset settings</button>
+        <p class="hint" style="margin-top:6px">Puts range, wind, air and the rifle fields back to defaults. Saved rifles are kept.</p>
+      </div>
     </fieldset>
   </div>
 
@@ -352,6 +393,8 @@ details li{margin-bottom:4px}
 {
 const B = window.Ballistics;
 const $ = id => document.getElementById(id);
+const report = e => window.__report?.(e && e.message ? e.message : e);
+if (!B) report('The calculator engine (solver.js) didn’t load. Close the app and open it again with signal.');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const PRESETS = [
@@ -436,14 +479,45 @@ function params() {
     windMph:+S.wind, windClock:S.clock, angle:+S.angle || 0, targetMph:(+S.tspd || 0) * (S.tdirM === 'L' ? -1 : 1),
     coriolis:!!S.corOn, latitude:+S.lat, azimuth:+S.az};
 }
-function valid(p) {
-  return p.bc > 0 && p.mv > 100 && p.weight > 0 && p.zeroRange > 0 && p.pressure > 5 && isFinite(p.tempF) && p.sightHeight >= 0;
+function problems(p) {
+  const bad = [];
+  if (!(p.mv > 100)) bad.push('muzzle velocity');
+  if (!(p.bc > 0)) bad.push('ballistic coefficient');
+  if (!(p.weight > 0)) bad.push('bullet weight');
+  if (!(p.zeroRange > 0)) bad.push('zero range');
+  if (!(p.sightHeight >= 0)) bad.push('scope height');
+  if (!isFinite(p.tempF)) bad.push('temperature');
+  if (!(p.pressure > 5)) bad.push('pressure or altitude');
+  const names = {windMph:'wind speed', windClock:'wind direction', angle:'shot angle', humidity:'humidity', tempSens:'temp sensitivity', mvTemp:'velocity measured at'};
+  for (const k in names) if (!isFinite(p[k])) bad.push(names[k]);
+  return bad;
+}
+const valid = p => !problems(p).length;
+
+/* repair saved settings that aren't usable numbers or choices, so one bad value can't blank every result */
+function sanitize(o) {
+  for (const id of Object.keys(NUM)) {
+    const v = o[id];
+    if (id === 'trR' || id === 'trE') { if (v !== '' && !isFinite(+v)) o[id] = ''; continue; }
+    o[id] = v === '' || v === null || typeof v === 'boolean' || !isFinite(+v) ? DEF[id] : +v;
+  }
+  for (const id of SEL) { const el = $(id); if (el && ![...el.options].some(x => x.value === String(o[id]))) o[id] = DEF[id]; }
+  for (const id of CHK) o[id] = !!o[id];
+  o.clock = Math.min(12, Math.max(1, Math.round(+o.clock) || 3));
+  if (o.units !== 'met') o.units = 'imp';
+  o.pName = String(o.pName ?? '');
+  return o;
 }
 const key = yd => (+yd).toFixed(3);
 
 function compute() {
+  try { computeInner(); } catch (e) { report(e); }
+}
+function computeInner() {
+  if (!B) { renderBad(['calculator engine']); return; }
   const p = params();
-  if (!valid(p)) { last = null; renderBad(); return; }
+  const bad = problems(p);
+  if (bad.length) { last = null; renderBad(bad); return; }
   const dU = v => toDisp('rc', v), cU = v => toCanon('rc', v);
   const cs = Math.max(0, toDisp('rc', S.cs)), ce = Math.max(cs, toDisp('rc', S.ce)), st = Math.max(1, toDisp('rc', S.cst));
   const card = [];
@@ -474,9 +548,9 @@ const lenD = inch => met() ? inch * 2.54 : inch;
 const lenU = () => met() ? 'cm' : 'in';
 const side = v => (Math.abs(v) < .05 ? '' : v > 0 ? 'R ' : 'L ') + num(Math.abs(v), 1);
 
-function renderBad() {
-  for (const id of ['oE','oW','oL','sDrop','sDrift','sVel','sEn','sTof','sMach']) $(id).textContent = '—';
-  $('oEc').textContent = 'Check the rifle and air inputs';
+function renderBad(bad) {
+  for (const id of ['oE','oW','oL','sDrop','sDrift','sVel','sEn','sTof','sMach','mE','mW']) $(id).textContent = '—';
+  $('oEc').textContent = 'Check: ' + (bad && bad.length ? bad.join(', ') : 'the rifle and air inputs');
   $('oWc').textContent = '';
   $('cardB').innerHTML = '';
   $('trajSum').textContent = 'Fill in velocity, ballistic coefficient, weight, zero and pressure to see the path.';
@@ -886,7 +960,7 @@ async function pushRemote() {
   if (remote.again) { remote.again = false; pushRemote(); }
 }
 function applyState(r) {
-  S = Object.assign({}, DEF, r);
+  S = sanitize(Object.assign({}, DEF, r));
   showAll(); renderProfiles();
   $('profMsg').textContent = noteFor(S.prof);
   compute(); flush();
@@ -977,9 +1051,20 @@ function bind() {
 }
 
 function start(d) {
+  try { boot(d); }
+  catch (e) {
+    report(e);
+    try { S = sanitize(Object.assign({}, DEF)); showAll(); renderProfiles(); compute(); } catch (e2) { report(e2); }
+  }
+}
+function boot(d) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch {}
   S = Object.assign({}, DEF, saved, d && d.S ? d.S : {});
+  let reset = false;
+  try { reset = localStorage.getItem('ballistic.reset.v1') === '1'; localStorage.removeItem('ballistic.reset.v1'); } catch {}
+  if (reset) { S = Object.assign({}, DEF); touched = true; S.t = Date.now(); }
+  sanitize(S);
   buildClock();
   bind();
   showAll();
@@ -995,7 +1080,13 @@ if (H?.ready) H.ready(start); else start(H?.data ?? {});
 /* installed app: keep its files for offline use, and ask the phone not to clear saved rifles */
 const isTop = (() => { try { return window.top === window; } catch { return false; } })();
 if (isTop && !window.claude && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadCtl = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // a newer version just took over: reload once so it is used now, unless you've started editing
+    let done = true; try { done = sessionStorage.getItem('ballistic.upd') === '1'; sessionStorage.setItem('ballistic.upd', '1'); } catch {}
+    if (hadCtl && !touched && !done) location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
 }
 }

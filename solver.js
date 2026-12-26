@@ -80,7 +80,7 @@
       ratio = cfg.ratio * Math.pow(TR / T0, 4.2559); sound = 49.0223 * Math.sqrt(TR);
       const sNow = x * ca + y * sa;
       const v = Math.hypot(vx, vy, vz);
-      if (v < 40) break;
+      if (!(v >= 40)) break; // also stops on NaN input
       const cur = { s: sNow, h: -x * sa + y * ca, z, t, v };
       if (trans === null && v / sound < 1.2) trans = sNow;
       if (sub === null && v / sound < 1.0) sub = sNow;
