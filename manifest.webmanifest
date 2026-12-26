@@ -1,0 +1,15 @@
+{
+  "name": "Ballistic calculator",
+  "short_name": "Ballistics",
+  "description": "Rifle ballistic calculator: elevation and windage corrections, reticle holds, trajectory and range card.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ccb58a",
+  "theme_color": "#ccb58a",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

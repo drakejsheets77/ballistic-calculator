@@ -4,11 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ballistic calculator</title>
-<meta name="claude:search" content="A rifle ballistic calculator built for a phone. Pick or enter a rifle and load, set the air, then range, wind, shot angle and target speed to get elevation and windage corrections in mils or MOA with turret clicks, a reticle hold picture, a trajectory chart and a range card you can copy. Also called a dope calculator, ballistic solver or long-range shooting app; it looks like a scope view on a flat dark earth tan field.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="claude:search" content="A rifle ballistic calculator built for a phone, installable to the home screen and usable offline. Pick or enter a rifle and load, set the air, then range, wind, shot angle and target speed to get elevation and windage corrections in mils or MOA with turret clicks, a reticle hold picture, a trajectory chart and a range card you can copy. Also called a dope calculator, ballistic solver or long-range shooting app; it looks like a scope view on a flat dark earth tan field.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#ccb58a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#29231a" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ballistics">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <style>
+@font-face{font-family:'Barlow';font-style:normal;font-weight:400;font-display:swap;src:url(fonts/Barlow-400.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow';font-style:normal;font-weight:500;font-display:swap;src:url(fonts/Barlow-500.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow';font-style:normal;font-weight:600;font-display:swap;src:url(fonts/Barlow-600.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow';font-style:normal;font-weight:700;font-display:swap;src:url(fonts/Barlow-700.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow Condensed';font-style:normal;font-weight:500;font-display:swap;src:url(fonts/BarlowCondensed-500.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow Condensed';font-style:normal;font-weight:600;font-display:swap;src:url(fonts/BarlowCondensed-600.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
+@font-face{font-family:'Barlow Condensed';font-style:normal;font-weight:700;font-display:swap;src:url(fonts/BarlowCondensed-700.woff2) format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
 :root{color-scheme:light;--bg:#fff;--ink:#17150f;--mut:#5c5444;--fde:#ccb58a;--fdeln:#a8905f;--fld:#fffcf4;--line:#e2dacb;--red:#c20e2b;--hi:#f4ecdc;--glass:#eef1ea;--glass2:#c9cfc2;--plate:#8a8d87;--rk:#101010}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#12100c;--ink:#efe7d4;--mut:#ab9e82;--fde:#29231a;--fdeln:#5a4c35;--fld:#1b1812;--line:#2f291f;--red:#ff4d3d;--hi:#221d15;--glass:#c4c9be;--glass2:#8e9588;--plate:#5f625c;--rk:#0b0b0b}}
 :root[data-theme=dark]{color-scheme:dark;--bg:#12100c;--ink:#efe7d4;--mut:#ab9e82;--fde:#29231a;--fdeln:#5a4c35;--fld:#1b1812;--line:#2f291f;--red:#ff4d3d;--hi:#221d15;--glass:#c4c9be;--glass2:#8e9588;--plate:#5f625c;--rk:#0b0b0b}
@@ -123,6 +136,7 @@ legend{font:700 26px/1.1 "Barlow Condensed",sans-serif;padding:0 8px 0 0}
 .msg{font-size:14px;min-height:21px;margin-top:6px}
 .warn{color:var(--red);font-weight:600}
 .box{border-top:1px solid var(--fdeln);margin-top:16px;padding-top:12px}
+textarea{width:100%;font:16px/1.4 Barlow,system-ui,sans-serif;color:var(--ink);background:var(--fld);border:1.5px solid var(--fdeln);border-radius:8px;padding:8px 10px;margin:8px 0}
 details{border-top:2px solid var(--ink);padding-top:10px;margin-top:28px}
 summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
 details ul{padding-left:20px;margin:6px 0 0;max-width:75ch}
@@ -277,6 +291,18 @@ details li{margin-bottom:4px}
         <div style="align-self:end"><button type="button" id="trBtn">Find velocity</button></div>
       </div>
       <p class="msg" id="trMsg"></p>
+    </div>
+    <div class="box">
+      <span class="lab">Back up or move saved rifles</span>
+      <div class="prow" style="margin-top:4px">
+        <button type="button" id="bkCopy">Copy backup</button>
+        <button type="button" id="bkShow">Restore from backup</button>
+      </div>
+      <div id="bkArea" hidden>
+        <textarea id="bkText" rows="4" autocomplete="off" spellcheck="false" placeholder="Paste a rifle backup here" aria-label="Rifle backup text"></textarea>
+        <button type="button" class="pri" id="bkLoad">Restore rifles</button>
+      </div>
+      <p class="msg" id="bkMsg"></p>
     </div>
   </fieldset>
 
@@ -752,7 +778,7 @@ function markDirty() { if (!S.dirty) { S.dirty = true; renderProfiles(); } }
 async function saveRifle(asNew) {
   const name = (S.pName || '').trim();
   if (!name) { $('profMsg').textContent = 'Give the rifle a name first.'; $('pName').focus(); return; }
-  const id = !asNew && isMine(S.prof) ? S.prof : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const id = !asNew && isMine(S.prof) ? S.prof : newId();
   const rec = {}; for (const k of PF) rec[k] = S[k];
   rec.pName = name; rec.updated = Date.now();
   let where = 'on this device';
@@ -763,6 +789,47 @@ async function saveRifle(asNew) {
   S.prof = id; S.dirty = false;
   $('profMsg').textContent = `Saved ${where}.`;
   renderProfiles(); persist();
+}
+function newId() { return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+/* backup: rifles as text, to keep in Notes or move between the Claude page and the installed app */
+const BK = 'ballistic-rifles-v1:';
+function cleanRifle(r) {
+  const o = {pName: String(r.pName || '').slice(0, 80) || 'Unnamed rifle'};
+  for (const k of ['mv','bc','wt','dia','len','twist','sh','zero','tsens','mvT']) { const v = +r[k]; o[k] = isFinite(v) ? v : DEF[k]; }
+  o.model = r.model === 'G1' ? 'G1' : 'G7';
+  o.tdir = r.tdir === 'L' ? 'L' : 'R';
+  o.turret = TUR[r.turret] ? r.turret : 'mil1';
+  o.updated = Date.now();
+  return o;
+}
+async function copyBackup() {
+  const list = myRifles().map(({local, ...r}) => r);
+  if (!list.length) { $('bkMsg').textContent = 'No saved rifles yet. Save one first.'; return; }
+  const txt = BK + JSON.stringify(list);
+  const n = `${list.length} rifle${list.length === 1 ? '' : 's'}`;
+  try { await navigator.clipboard.writeText(txt); $('bkMsg').textContent = `Copied ${n}. Paste it into Notes to keep it, or into Restore in the other app.`; }
+  catch { $('bkArea').hidden = false; $('bkText').value = txt; $('bkText').select(); $('bkMsg').textContent = `Copying isn’t allowed here. Copy the text in the box to back up ${n}.`; }
+}
+async function restoreBackup() {
+  let raw = $('bkText').value.trim();
+  if (raw.startsWith(BK)) raw = raw.slice(BK.length);
+  let list;
+  try { list = JSON.parse(raw); } catch { list = null; }
+  if (!Array.isArray(list) || !list.length) { $('bkMsg').textContent = 'That doesn’t look like a rifle backup. Paste the whole text from Copy backup.'; return; }
+  let n = 0;
+  for (const r of list.slice(0, 200)) {
+    if (!r || typeof r !== 'object') continue;
+    const id = /^[A-Za-z0-9_-]{1,40}$/.test(r.id) ? r.id : newId();
+    const rec = cleanRifle(r);
+    let ok = false;
+    if (store.col) { try { await store.col.doc(id).set(rec); ok = true; } catch {} }
+    if (!ok) putLocal(id, rec);
+    n++;
+  }
+  $('bkText').value = ''; $('bkArea').hidden = true;
+  renderProfiles();
+  $('bkMsg').textContent = `Restored ${n} rifle${n === 1 ? '' : 's'}. Pick one from the Profile menu above.`;
 }
 function putLocal(id, rec) { saveLocal([...localRifles().filter(r => r.id !== id), {id, ...rec}]); }
 let delArm = 0;
@@ -898,6 +965,9 @@ function bind() {
   $('stdBtn').addEventListener('click', () => { Object.assign(S, {temp:59, press:29.92, ptype:'sl', alt:0, hum:0}); ['temp','press','ptype','alt','hum'].forEach(showField); changed(); });
   $('copyBtn').addEventListener('click', copyCard);
   $('trBtn').addEventListener('click', trueMv);
+  $('bkCopy').addEventListener('click', copyBackup);
+  $('bkShow').addEventListener('click', () => { $('bkArea').hidden = !$('bkArea').hidden; if (!$('bkArea').hidden) $('bkText').focus(); });
+  $('bkLoad').addEventListener('click', restoreBackup);
   $('mini').addEventListener('click', () => window.scrollTo({top:0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
   const miniIO = new IntersectionObserver(([en]) => $('mini').classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < 0));
   miniIO.observe($('read'));
@@ -921,6 +991,13 @@ function start(d) {
 }
 const H = window.claude?.hot;
 if (H?.ready) H.ready(start); else start(H?.data ?? {});
+
+/* installed app: keep its files for offline use, and ask the phone not to clear saved rifles */
+const isTop = (() => { try { return window.top === window; } catch { return false; } })();
+if (isTop && !window.claude && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.storage?.persist?.().catch(() => {});
+}
 }
 </script>
 </body>
