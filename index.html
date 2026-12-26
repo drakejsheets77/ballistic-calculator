@@ -320,7 +320,7 @@ details li{margin-bottom:4px}
       <div><label for="model">Drag model</label><select id="model"><option value="G7">G7 · boat-tail</option><option value="G1">G1 · most boxes</option></select></div>
       <div><label for="wt">Bullet weight</label><div class="in"><input type="number" enterkeyhint="go" id="wt" inputmode="decimal" step="any"><span>gr</span></div></div>
       <div><label for="sh">Scope height over bore</label><div class="in"><input type="number" enterkeyhint="go" id="sh" inputmode="decimal" step="any"><span data-q="sh">in</span></div></div>
-      <div><label for="zero">Zero range</label><div class="in"><input type="number" enterkeyhint="go" id="zero" inputmode="decimal" step="any"><span data-q="r">yd</span></div></div>
+      <div><label for="zero">Zero range</label><div class="in"><input type="number" enterkeyhint="go" id="zero" inputmode="decimal" step="any" aria-describedby="zeroHint"><span data-q="r">yd</span></div><p class="hint" id="zeroHint" style="margin-top:4px">0 if not zeroed yet</p></div>
       <div><label for="turret">Scope turrets</label><select id="turret"><option value="mil1">MIL, 0.1 per click</option><option value="mil05">MIL, 0.05 per click</option><option value="moa25">MOA, ¼ per click</option><option value="moa125">MOA, ⅛ per click</option><option value="moa5">MOA, ½ per click</option></select></div>
       <div><label for="twist">Twist rate, 1 turn in</label><div class="in"><input type="number" enterkeyhint="go" id="twist" inputmode="decimal" step="any"><span data-q="tw">in</span></div></div>
       <div><label for="tdir">Twist direction</label><select id="tdir"><option value="R">Right hand</option><option value="L">Left hand</option></select></div>
@@ -395,7 +395,7 @@ details li{margin-bottom:4px}
       <li>Treat the output as a starting point. Confirm on paper or steel and true your velocity above.</li>
     </ul>
   </details>
-  <p class="hint" id="ver" style="grid-column:1/-1;margin-top:10px">App version 8 · Dec 26, 2026</p>
+  <p class="hint" id="ver" style="grid-column:1/-1;margin-top:10px">App version 9 · Dec 26, 2026</p>
 </div>
 </section>
 
@@ -502,8 +502,8 @@ function problems(p) {
   if (!(p.mv > 100)) add('mv', 'muzzle velocity');
   if (!(p.bc > 0)) add('bc', 'ballistic coefficient');
   if (!(p.weight > 0)) add('wt', 'bullet weight');
-  if (!(p.zeroRange > 0)) add('zero', 'zero range');
-  else if (p.zeroRange < 10) add('zero', 'zero range, ' + (met() ? 'under 9 m' : 'under 10 yd') + ' is too close');
+  if (!(p.zeroRange >= 0)) add('zero', 'zero range');
+  else if (p.zeroRange > 0 && p.zeroRange < 10) add('zero', 'zero range: use 0 if not zeroed yet, or ' + (met() ? '9 m' : '10 yd') + ' or more');
   if (!(p.sightHeight >= 0)) add('sh', 'scope height');
   if (!isFinite(p.tempF)) add('temp', 'temperature');
   if (!(p.pressure > 5)) add('press', 'pressure or altitude');
@@ -630,7 +630,7 @@ function render() {
 }
 
 function renderLoad() {
-  const z = `${rd(toDisp('r', S.zero), 1)} ${uName('r')} zero`;
+  const z = +S.zero === 0 ? 'not zeroed' : `${rd(toDisp('r', S.zero), 1)} ${uName('r')} zero`;
   $('loadTxt').textContent = `${S.pName || 'Unnamed rifle'} · ${S.model} ${rd(S.bc, 3)} · ${num(toDisp('v', S.mv), 0)} ${uName('v')} · ${z}`;
 }
 
@@ -647,6 +647,7 @@ function renderInfo() {
     sg = `Gyroscopic stability <b>Sg ${num(s, 2)}</b>, ${word}.`;
   }
   if (Math.abs(res.mv - S.mv) > .5) sg += ` Velocity today: <b>${num(toDisp('v', res.mv), 0)} ${uName('v')}</b> after temperature.`;
+  if (+S.zero === 0) sg += ' Not zeroed: corrections assume the scope points parallel to the bore.';
   if (!res.zeroOk) sg += ' <span class="warn">Couldn’t solve the zero; check zero range and velocity.</span>';
   $('sgInfo').innerHTML = sg;
 }
@@ -787,7 +788,7 @@ function drawChart() {
   g += `<text x="${W - m.r}" y="${sy(0) - 6}" text-anchor="end">Line of sight</text>`;
   g += `<path d="M${pts.map(p => `${sx(p.x).toFixed(1)} ${sy(p.y).toFixed(1)}`).join('L')}" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linejoin="round"/>`;
   const zd = toDisp('r', S.zero);
-  if (zd <= xmax) g += `<circle cx="${sx(zd)}" cy="${sy(0)}" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><text x="${sx(zd)}" y="${sy(0) + 20}" text-anchor="middle">Zero</text>`;
+  if (zd > 0 && zd <= xmax) g += `<circle cx="${sx(zd)}" cy="${sy(0)}" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><text x="${sx(zd)}" y="${sy(0) + 20}" text-anchor="middle">Zero</text>`;
   const t = last.tgt;
   if (t) {
     const tx = sx(toDisp('rc', S.range)), ty = sy(lenD(t.drop));
@@ -811,7 +812,7 @@ async function copyCard() {
   const line = r => r.map((c, i) => c.padEnd(wd[i])).join('').trimEnd();
   const pres = `${rd(toDisp('p', S.press), met() ? 1 : 2)} ${uName('p')} ${S.ptype === 'sl' ? 'sea level' : 'station'}`;
   const txt = [
-    `${S.pName} — ${S.model} ${rd(S.bc, 3)}, ${num(toDisp('v', S.mv), 0)} ${uName('v')}, ${rd(toDisp('r', S.zero), 1)} ${uName('r')} zero`,
+    `${S.pName} — ${S.model} ${rd(S.bc, 3)}, ${num(toDisp('v', S.mv), 0)} ${uName('v')}, ${+S.zero === 0 ? 'not zeroed (scope parallel to bore)' : rd(toDisp('r', S.zero), 1) + ' ' + uName('r') + ' zero'}`,
     `${rd(toDisp('t', S.temp), 1)}${uName('t')}, ${pres}, ${num(toDisp('alt', S.alt), 0)} ${uName('alt')}, ${rd(S.hum, 0)}% RH · wind ${rd(toDisp('w', S.wind), 1)} ${uName('w')} from ${S.clock} o'clock · angle ${rd(S.angle || 0, 1)}°`,
     '', line(head), ...rows.map(line)].join('\n');
   try { await navigator.clipboard.writeText(txt); $('copyMsg').textContent = 'Range card copied. Paste it into Notes or a message.'; }

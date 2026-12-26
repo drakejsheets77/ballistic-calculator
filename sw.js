@@ -3,7 +3,7 @@
    changed?" check, not a full download). With no signal, or a signal too weak to
    answer within a few seconds, the saved copy opens instead. Bump CACHE on every
    release so installed apps replace their saved copy. */
-const CACHE = 'ballistic-v3';
+const CACHE = 'ballistic-v4';
 const WAIT = 3500;
 const FILES = ['./', 'index.html', 'solver.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',

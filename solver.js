@@ -124,8 +124,10 @@
     // Zero: level shot, no wind, current air
     const zr = p.zeroRange * 3;
     const zc = { ...base, alpha: 0, wind: [0, 0, 0], cor: null };
-    let bore = (sh) / zr, ok = false;
-    for (let i = 0; i < 12; i++) {
+    // zero range 0 = not zeroed yet: scope parallel to the bore, no zero angle
+    let bore = 0, ok = !(zr > 0);
+    if (zr > 0) bore = sh / zr;
+    for (let i = 0; zr > 0 && i < 12; i++) {
       const r = fly(zc, bore, [zr]).pts[0];
       if (!r) break;
       const err = r.h;
