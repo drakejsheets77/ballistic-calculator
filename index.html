@@ -395,8 +395,14 @@ details li{margin-bottom:4px}
       <li>Treat the output as a starting point. Confirm on paper or steel and true your velocity above.</li>
     </ul>
   </details>
+  <p class="hint" id="ver" style="grid-column:1/-1;margin-top:10px">App version 8 · Dec 26, 2026</p>
 </div>
 </section>
+
+<div class="errbar" id="updBar" hidden role="status" style="border-top-color:var(--ink)">
+  <p>A new version of the app is ready.</p>
+  <div class="prow"><button type="button" id="updGo">Reload now</button></div>
+</div>
 
 <div class="calcbar"><button type="button" id="calcBtn">Calculate</button></div>
 
@@ -1071,6 +1077,20 @@ function bind() {
     });
   }
   $('calcBtn').addEventListener('click', calcNow);
+  /* Android keyboards label the action key Next whenever another box sits in the same form, and Next only
+     moves on. Giving every box its own empty form leaves no "next" box, so the key reads Go and calculates. */
+  const forms = document.createElement('div');
+  forms.hidden = true;
+  document.body.appendChild(forms);
+  for (const el of document.querySelectorAll('input[type=number],input[type=text]')) {
+    const f = document.createElement('form');
+    f.id = 'f-' + el.id;
+    f.noValidate = true;
+    f.setAttribute('autocomplete', 'off');
+    f.addEventListener('submit', e => { e.preventDefault(); calcNow(); });
+    forms.appendChild(f);
+    el.setAttribute('form', f.id);
+  }
   document.addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.keyCode === 13) && e.target.matches && e.target.matches('input[type=number],input[type=text]')) { e.preventDefault(); calcNow(); }
   });
@@ -1158,12 +1178,22 @@ if (H?.ready) H.ready(start); else start(H?.data ?? {});
 const isTop = (() => { try { return window.top === window; } catch { return false; } })();
 if (isTop && !window.claude && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   const hadCtl = !!navigator.serviceWorker.controller;
+  let reg = null;
+  const reload = () => { flush(); location.reload(); };
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    // a newer version just took over: reload once so it is used now, unless you've started editing
-    let done = true; try { done = sessionStorage.getItem('ballistic.upd') === '1'; sessionStorage.setItem('ballistic.upd', '1'); } catch {}
-    if (hadCtl && !touched && !done) location.reload();
+    // a newer version just took over. Settings are saved first, so reloading loses nothing,
+    // but don't pull the page out from under you mid-typing: offer the reload instead.
+    if (!hadCtl) return;
+    const a = document.activeElement;
+    if (a && a.matches && a.matches('input,select,textarea')) $('updBar').hidden = false;
+    else reload();
   });
-  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
+  $('updGo').addEventListener('click', reload);
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => { reg = r; return r.update(); }).catch(() => {});
+  // an installed app is usually resumed from recent apps, not reopened: check for a new version each time it comes back
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && reg) reg.update().catch(() => {});
+  });
   navigator.storage?.persist?.().catch(() => {});
 }
 }

@@ -14,6 +14,10 @@ It then opens from its own icon, full screen, and works offline. Updates downloa
 
 Saved rifles in the installed app stay on the phone. To move rifles from the Claude version, use **Copy backup** there and **Restore from backup** in the app. Keeping a pasted backup in Notes protects against losing the phone.
 
+## Updates
+
+The installed app checks for a new version whenever it opens or comes back from recent apps, and reloads into it (your settings are saved first). The version number is at the bottom of the page. With no signal it opens the saved copy.
+
 ## Using it
 
 Results update as you change things. The red **Calculate** button at the bottom re-reads every field on screen, closes the keyboard and recalculates right away, with a short buzz. The keyboard's action key, labeled **Go**, does the same. A zero range under 10 yards is treated as a typo and outlined in red. If a field isn't a usable number, the button outlines it in red and scrolls to it.
