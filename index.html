@@ -137,6 +137,16 @@ legend{font:700 26px/1.1 "Barlow Condensed",sans-serif;padding:0 8px 0 0}
 .warn{color:var(--red);font-weight:600}
 .box{border-top:1px solid var(--fdeln);margin-top:16px;padding-top:12px}
 textarea{width:100%;font:16px/1.4 Barlow,system-ui,sans-serif;color:var(--ink);background:var(--fld);border:1.5px solid var(--fdeln);border-radius:8px;padding:8px 10px;margin:8px 0}
+.calcbar{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--bg);border-top:2px solid var(--ink);padding:10px max(4vw,16px)}
+.calcbar button{display:block;width:100%;max-width:560px;margin:0 auto;height:56px;background:var(--red);border-color:var(--red);color:#fff;font:700 26px/1 "Barlow Condensed",Barlow,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.calcbar button:active{transform:translateY(2px);filter:brightness(.9)}
+body{padding-bottom:84px}
+input[aria-invalid]{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.pulse{animation:pulse .7s ease-out}
+@keyframes pulse{0%{background:var(--red);color:#fff}100%{background:transparent}}
+.mini.pulse{animation-name:pulseMini}
+@keyframes pulseMini{0%{background:var(--red)}100%{background:var(--ink)}}
+@media(prefers-reduced-motion:reduce){.pulse{animation:none}}
 .errbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:3px solid var(--red);padding:12px max(4vw,16px) 16px;box-shadow:0 -6px 20px rgba(0,0,0,.2)}
 .errbar p{font-size:15px;margin-bottom:8px;overflow-wrap:anywhere}
 details{border-top:2px solid var(--ink);padding-top:10px;margin-top:28px}
@@ -387,6 +397,8 @@ details li{margin-bottom:4px}
   </details>
 </div>
 </section>
+
+<div class="calcbar"><button type="button" id="calcBtn">Calculate</button></div>
 
 <script src="solver.js"></script>
 <script>
@@ -988,15 +1000,62 @@ function changed() {
   raf = requestAnimationFrame(compute);
 }
 
+/* Calculate: re-read every field as shown on screen, flag the ones that aren't numbers, recompute now */
+function readAll() {
+  const before = JSON.stringify(PF.map(k => S[k]));
+  for (const id of [...SEL, ...CHK, 'pName']) readField(id);
+  const bad = [];
+  for (const id of Object.keys(NUM)) {
+    if (id === 'trR' || id === 'trE' || (!S.corOn && (id === 'lat' || id === 'az'))) continue;
+    const el = $(id);
+    if (readField(id)) el.removeAttribute('aria-invalid');
+    else { el.setAttribute('aria-invalid', 'true'); bad.push(el); }
+  }
+  if (JSON.stringify(PF.map(k => S[k])) !== before) markDirty();
+  $('rangeS').value = Math.round(toDisp('rc', S.range));
+  $('corF').hidden = !S.corOn;
+  return bad;
+}
+let calcT = 0;
+function calcNow() {
+  const a = document.activeElement;
+  if (a && a !== document.body && a.blur) a.blur(); // closes the keyboard so the result is visible
+  const bad = readAll();
+  persist();
+  cancelAnimationFrame(raf);
+  compute();
+  try { navigator.vibrate && navigator.vibrate(bad.length ? [30, 60, 30] : 18); } catch {}
+  const btn = $('calcBtn');
+  btn.textContent = bad.length ? 'Fix the red field' + (bad.length > 1 ? 's' : '') : 'Calculated';
+  clearTimeout(calcT);
+  calcT = setTimeout(() => { btn.textContent = 'Calculate'; }, 1500);
+  const smooth = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  if (bad.length) {
+    last = null;
+    renderBad(bad.map(el => (document.querySelector(`label[for="${el.id}"]`)?.textContent || el.id).toLowerCase()));
+    bad[0].scrollIntoView({block: 'center', behavior: smooth});
+    return;
+  }
+  const els = $('mini').classList.contains('on') ? [$('mini')] : [...document.querySelectorAll('.read .big, .stats dd')];
+  for (const el of els) { el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); }
+}
+
 function bind() {
   for (const id of Object.keys(NUM)) {
-    $(id).addEventListener('input', () => {
+    const on = () => {
       if (!readField(id)) return;
+      $(id).removeAttribute('aria-invalid');
       if (id === 'range') $('rangeS').value = Math.round(toDisp('rc', S.range));
       if (PF.includes(id)) markDirty();
       if (id !== 'trR' && id !== 'trE') changed(); else persist();
-    });
+    };
+    $(id).addEventListener('input', on);
+    $(id).addEventListener('change', on); // some phone keyboards only report when you leave the field
   }
+  $('calcBtn').addEventListener('click', calcNow);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.matches && e.target.matches('input[type=number],input[type=text]')) { e.preventDefault(); calcNow(); }
+  });
   for (const id of [...SEL, ...CHK, 'pName']) {
     $(id).addEventListener(id === 'pName' ? 'input' : 'change', () => {
       readField(id);
