@@ -209,7 +209,7 @@ details li{margin-bottom:4px}
     <label for="range">Target range</label>
     <div class="step">
       <button type="button" data-for="range" data-d="-25" aria-label="25 closer">−</button>
-      <div class="in"><input type="number" id="range" inputmode="decimal" step="any" min="0"><span data-q="rc">yd</span></div>
+      <div class="in"><input type="number" enterkeyhint="go" id="range" inputmode="decimal" step="any" min="0"><span data-q="rc">yd</span></div>
       <button type="button" data-for="range" data-d="25" aria-label="25 farther">+</button>
     </div>
     <input type="range" id="rangeS" min="0" max="2000" step="5" aria-label="Target range slider">
@@ -264,18 +264,18 @@ details li{margin-bottom:4px}
         <label for="wind">Wind speed</label>
         <div class="step">
           <button type="button" data-for="wind" data-d="-1" aria-label="Less wind">−</button>
-          <div class="in"><input type="number" id="wind" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
+          <div class="in"><input type="number" enterkeyhint="go" id="wind" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
           <button type="button" data-for="wind" data-d="1" aria-label="More wind">+</button>
         </div>
       </div>
       <div>
         <label for="angle">Shot angle (+ up, − down)</label>
-        <div class="in"><input type="number" id="angle" step="any" min="-80" max="80"><span>degrees</span></div>
+        <div class="in"><input type="number" enterkeyhint="go" id="angle" step="any" min="-80" max="80"><span>degrees</span></div>
       </div>
       <div>
         <label for="tspd">Target moving</label>
         <div class="two">
-          <div class="in"><input type="number" id="tspd" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
+          <div class="in"><input type="number" enterkeyhint="go" id="tspd" inputmode="decimal" step="any" min="0"><span data-q="w">mph</span></div>
           <select id="tdirM" aria-label="Target direction"><option value="R">to right</option><option value="L">to left</option></select>
         </div>
       </div>
@@ -292,9 +292,9 @@ details li{margin-bottom:4px}
 
   <div class="cardhead">
     <h2>Range card</h2>
-    <div class="f"><label for="cs">From</label><input type="number" id="cs" inputmode="decimal" step="any" min="0"></div>
-    <div class="f"><label for="ce">To</label><input type="number" id="ce" inputmode="decimal" step="any" min="0"></div>
-    <div class="f"><label for="cst">Every</label><input type="number" id="cst" inputmode="decimal" step="any" min="1"></div>
+    <div class="f"><label for="cs">From</label><input type="number" enterkeyhint="go" id="cs" inputmode="decimal" step="any" min="0"></div>
+    <div class="f"><label for="ce">To</label><input type="number" enterkeyhint="go" id="ce" inputmode="decimal" step="any" min="0"></div>
+    <div class="f"><label for="cst">Every</label><input type="number" enterkeyhint="go" id="cst" inputmode="decimal" step="any" min="1"></div>
     <button type="button" id="copyBtn">Copy card</button>
   </div>
   <p id="copyMsg" class="hint">Uses the wind and angle above. Grey rows are transonic (below Mach 1.2).</p>
@@ -314,27 +314,27 @@ details li{margin-bottom:4px}
     </div>
     <p class="msg hint" id="profMsg">Common loads use typical published figures. Chronograph your own velocity.</p>
     <div class="fields">
-      <div class="w2"><label for="pName">Name</label><input type="text" id="pName" autocomplete="off"></div>
-      <div><label for="mv">Muzzle velocity</label><div class="in"><input type="number" id="mv" inputmode="decimal" step="any"><span data-q="v">fps</span></div></div>
-      <div><label for="bc">Ballistic coefficient</label><input type="number" id="bc" inputmode="decimal" step="any"></div>
+      <div class="w2"><label for="pName">Name</label><input type="text" enterkeyhint="go" id="pName" autocomplete="off"></div>
+      <div><label for="mv">Muzzle velocity</label><div class="in"><input type="number" enterkeyhint="go" id="mv" inputmode="decimal" step="any"><span data-q="v">fps</span></div></div>
+      <div><label for="bc">Ballistic coefficient</label><input type="number" enterkeyhint="go" id="bc" inputmode="decimal" step="any"></div>
       <div><label for="model">Drag model</label><select id="model"><option value="G7">G7 · boat-tail</option><option value="G1">G1 · most boxes</option></select></div>
-      <div><label for="wt">Bullet weight</label><div class="in"><input type="number" id="wt" inputmode="decimal" step="any"><span>gr</span></div></div>
-      <div><label for="sh">Scope height over bore</label><div class="in"><input type="number" id="sh" inputmode="decimal" step="any"><span data-q="sh">in</span></div></div>
-      <div><label for="zero">Zero range</label><div class="in"><input type="number" id="zero" inputmode="decimal" step="any"><span data-q="r">yd</span></div></div>
+      <div><label for="wt">Bullet weight</label><div class="in"><input type="number" enterkeyhint="go" id="wt" inputmode="decimal" step="any"><span>gr</span></div></div>
+      <div><label for="sh">Scope height over bore</label><div class="in"><input type="number" enterkeyhint="go" id="sh" inputmode="decimal" step="any"><span data-q="sh">in</span></div></div>
+      <div><label for="zero">Zero range</label><div class="in"><input type="number" enterkeyhint="go" id="zero" inputmode="decimal" step="any"><span data-q="r">yd</span></div></div>
       <div><label for="turret">Scope turrets</label><select id="turret"><option value="mil1">MIL, 0.1 per click</option><option value="mil05">MIL, 0.05 per click</option><option value="moa25">MOA, ¼ per click</option><option value="moa125">MOA, ⅛ per click</option><option value="moa5">MOA, ½ per click</option></select></div>
-      <div><label for="twist">Twist rate, 1 turn in</label><div class="in"><input type="number" id="twist" inputmode="decimal" step="any"><span data-q="tw">in</span></div></div>
+      <div><label for="twist">Twist rate, 1 turn in</label><div class="in"><input type="number" enterkeyhint="go" id="twist" inputmode="decimal" step="any"><span data-q="tw">in</span></div></div>
       <div><label for="tdir">Twist direction</label><select id="tdir"><option value="R">Right hand</option><option value="L">Left hand</option></select></div>
-      <div><label for="dia">Bullet diameter</label><div class="in"><input type="number" id="dia" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
-      <div><label for="len">Bullet length</label><div class="in"><input type="number" id="len" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
-      <div><label for="tsens">Powder temp sensitivity</label><div class="in"><input type="number" id="tsens" inputmode="decimal" step="any"><span data-q="ts">fps/°F</span></div></div>
-      <div><label for="mvT">Velocity measured at</label><div class="in"><input type="number" id="mvT" step="any"><span data-q="t">°F</span></div></div>
+      <div><label for="dia">Bullet diameter</label><div class="in"><input type="number" enterkeyhint="go" id="dia" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
+      <div><label for="len">Bullet length</label><div class="in"><input type="number" enterkeyhint="go" id="len" inputmode="decimal" step="any"><span data-q="sm">in</span></div></div>
+      <div><label for="tsens">Powder temp sensitivity</label><div class="in"><input type="number" enterkeyhint="go" id="tsens" inputmode="decimal" step="any"><span data-q="ts">fps/°F</span></div></div>
+      <div><label for="mvT">Velocity measured at</label><div class="in"><input type="number" enterkeyhint="go" id="mvT" step="any"><span data-q="t">°F</span></div></div>
     </div>
     <p class="info" id="sgInfo"></p>
     <div class="box">
       <span class="lab">True the velocity from a real drop</span>
       <div class="fields" style="margin-top:4px">
-        <div><label for="trR">At range</label><div class="in"><input type="number" id="trR" inputmode="decimal" step="any"><span data-q="rc">yd</span></div></div>
-        <div><label for="trE">I actually dialed</label><div class="in"><input type="number" id="trE" inputmode="decimal" step="any"><span class="uu">mil</span></div></div>
+        <div><label for="trR">At range</label><div class="in"><input type="number" enterkeyhint="go" id="trR" inputmode="decimal" step="any"><span data-q="rc">yd</span></div></div>
+        <div><label for="trE">I actually dialed</label><div class="in"><input type="number" enterkeyhint="go" id="trE" inputmode="decimal" step="any"><span class="uu">mil</span></div></div>
         <div style="align-self:end"><button type="button" id="trBtn">Find velocity</button></div>
       </div>
       <p class="msg" id="trMsg"></p>
@@ -357,11 +357,11 @@ details li{margin-bottom:4px}
     <fieldset>
       <legend>Air</legend>
       <div class="fields">
-        <div><label for="temp">Temperature</label><div class="in"><input type="number" id="temp" step="any"><span data-q="t">°F</span></div></div>
-        <div><label for="hum">Humidity</label><div class="in"><input type="number" id="hum" inputmode="decimal" step="any" min="0" max="100"><span>%</span></div></div>
-        <div><label for="press">Pressure</label><div class="in"><input type="number" id="press" inputmode="decimal" step="any"><span data-q="p">inHg</span></div></div>
+        <div><label for="temp">Temperature</label><div class="in"><input type="number" enterkeyhint="go" id="temp" step="any"><span data-q="t">°F</span></div></div>
+        <div><label for="hum">Humidity</label><div class="in"><input type="number" enterkeyhint="go" id="hum" inputmode="decimal" step="any" min="0" max="100"><span>%</span></div></div>
+        <div><label for="press">Pressure</label><div class="in"><input type="number" enterkeyhint="go" id="press" inputmode="decimal" step="any"><span data-q="p">inHg</span></div></div>
         <div><label for="ptype">Pressure is</label><select id="ptype"><option value="sl">Weather report</option><option value="stn">Station (Kestrel)</option></select></div>
-        <div><label for="alt">Altitude</label><div class="in"><input type="number" id="alt" step="any"><span data-q="alt">ft</span></div></div>
+        <div><label for="alt">Altitude</label><div class="in"><input type="number" enterkeyhint="go" id="alt" step="any"><span data-q="alt">ft</span></div></div>
         <div style="align-self:end"><button type="button" id="stdBtn">Standard day</button></div>
       </div>
       <p class="info" id="airInfo"></p>
@@ -373,8 +373,8 @@ details li{margin-bottom:4px}
       <label class="chk"><input type="checkbox" id="spinOn"> Include spin drift</label>
       <label class="chk"><input type="checkbox" id="corOn"> Include Coriolis (past about 800 yd)</label>
       <div class="fields" id="corF">
-        <div><label for="lat">Latitude</label><div class="in"><input type="number" id="lat" step="any" min="-90" max="90"><span>° N</span></div></div>
-        <div><label for="az">Shooting toward</label><div class="in"><input type="number" id="az" inputmode="decimal" step="any" min="0" max="360"><span>° bearing</span></div></div>
+        <div><label for="lat">Latitude</label><div class="in"><input type="number" enterkeyhint="go" id="lat" step="any" min="-90" max="90"><span>° N</span></div></div>
+        <div><label for="az">Shooting toward</label><div class="in"><input type="number" enterkeyhint="go" id="az" inputmode="decimal" step="any" min="0" max="360"><span>° bearing</span></div></div>
       </div>
       <p class="hint" style="margin-top:6px">Southern latitudes are negative. Bearing: 0 north, 90 east.</p>
       <div class="box">
@@ -492,17 +492,29 @@ function params() {
     coriolis:!!S.corOn, latitude:+S.lat, azimuth:+S.az};
 }
 function problems(p) {
-  const bad = [];
-  if (!(p.mv > 100)) bad.push('muzzle velocity');
-  if (!(p.bc > 0)) bad.push('ballistic coefficient');
-  if (!(p.weight > 0)) bad.push('bullet weight');
-  if (!(p.zeroRange > 0)) bad.push('zero range');
-  if (!(p.sightHeight >= 0)) bad.push('scope height');
-  if (!isFinite(p.tempF)) bad.push('temperature');
-  if (!(p.pressure > 5)) bad.push('pressure or altitude');
-  const names = {windMph:'wind speed', windClock:'wind direction', angle:'shot angle', humidity:'humidity', tempSens:'temp sensitivity', mvTemp:'velocity measured at'};
-  for (const k in names) if (!isFinite(p[k])) bad.push(names[k]);
+  const bad = [], add = (id, name) => bad.push({id, name});
+  if (!(p.mv > 100)) add('mv', 'muzzle velocity');
+  if (!(p.bc > 0)) add('bc', 'ballistic coefficient');
+  if (!(p.weight > 0)) add('wt', 'bullet weight');
+  if (!(p.zeroRange > 0)) add('zero', 'zero range');
+  else if (p.zeroRange < 10) add('zero', 'zero range, ' + (met() ? 'under 9 m' : 'under 10 yd') + ' is too close');
+  if (!(p.sightHeight >= 0)) add('sh', 'scope height');
+  if (!isFinite(p.tempF)) add('temp', 'temperature');
+  if (!(p.pressure > 5)) add('press', 'pressure or altitude');
+  const names = {windMph:['wind', 'wind speed'], windClock:[null, 'wind direction'], angle:['angle', 'shot angle'], humidity:['hum', 'humidity'], tempSens:['tsens', 'temp sensitivity'], mvTemp:['mvT', 'velocity measured at']};
+  for (const k in names) if (!isFinite(p[k])) add(...names[k]);
   return bad;
+}
+/* outline the fields behind a problem in red (on Calculate, or when you leave a field) */
+function flagFields(bad, only) {
+  const els = [];
+  for (const b of bad) {
+    const el = b.id && $(b.id);
+    if (!el || (only && b.id !== only)) continue;
+    el.setAttribute('aria-invalid', 'true');
+    els.push(el);
+  }
+  return els;
 }
 const valid = p => !problems(p).length;
 
@@ -562,7 +574,7 @@ const side = v => (Math.abs(v) < .05 ? '' : v > 0 ? 'R ' : 'L ') + num(Math.abs(
 
 function renderBad(bad) {
   for (const id of ['oE','oW','oL','sDrop','sDrift','sVel','sEn','sTof','sMach','mE','mW']) $(id).textContent = '—';
-  $('oEc').textContent = 'Check: ' + (bad && bad.length ? bad.join(', ') : 'the rifle and air inputs');
+  $('oEc').textContent = 'Check: ' + (bad && bad.length ? bad.map(b => b.name || b).join(', ') : 'the rifle and air inputs');
   $('oWc').textContent = '';
   $('cardB').innerHTML = '';
   $('trajSum').textContent = 'Fill in velocity, ballistic coefficient, weight, zero and pressure to see the path.';
@@ -1024,6 +1036,7 @@ function calcNow() {
   persist();
   cancelAnimationFrame(raf);
   compute();
+  if (!bad.length && B) for (const el of flagFields(problems(params()))) if (!bad.includes(el)) bad.push(el);
   try { navigator.vibrate && navigator.vibrate(bad.length ? [30, 60, 30] : 18); } catch {}
   const btn = $('calcBtn');
   btn.textContent = bad.length ? 'Fix the red field' + (bad.length > 1 ? 's' : '') : 'Calculated';
@@ -1032,7 +1045,8 @@ function calcNow() {
   const smooth = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
   if (bad.length) {
     last = null;
-    renderBad(bad.map(el => (document.querySelector(`label[for="${el.id}"]`)?.textContent || el.id).toLowerCase()));
+    const why = B ? problems(params()) : [];
+    renderBad(why.length ? why : bad.map(el => (document.querySelector(`label[for="${el.id}"]`)?.textContent || el.id).toLowerCase()));
     bad[0].scrollIntoView({block: 'center', behavior: smooth});
     return;
   }
@@ -1050,11 +1064,15 @@ function bind() {
       if (id !== 'trR' && id !== 'trE') changed(); else persist();
     };
     $(id).addEventListener('input', on);
-    $(id).addEventListener('change', on); // some phone keyboards only report when you leave the field
+    $(id).addEventListener('change', () => { // some phone keyboards only report when you leave the field
+      on();
+      if (!readField(id)) { if (id !== 'trR' && id !== 'trE') $(id).setAttribute('aria-invalid', 'true'); }
+      else if (B) flagFields(problems(params()), id);
+    });
   }
   $('calcBtn').addEventListener('click', calcNow);
   document.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.matches && e.target.matches('input[type=number],input[type=text]')) { e.preventDefault(); calcNow(); }
+    if ((e.key === 'Enter' || e.keyCode === 13) && e.target.matches && e.target.matches('input[type=number],input[type=text]')) { e.preventDefault(); calcNow(); }
   });
   for (const id of [...SEL, ...CHK, 'pName']) {
     $(id).addEventListener(id === 'pName' ? 'input' : 'change', () => {

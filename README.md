@@ -16,7 +16,7 @@ Saved rifles in the installed app stay on the phone. To move rifles from the Cla
 
 ## Using it
 
-Results update as you change things. The red **Calculate** button at the bottom re-reads every field on screen, closes the keyboard and recalculates right away, with a short buzz. The keyboard's Enter key does the same. If a field isn't a usable number, the button outlines it in red and scrolls to it.
+Results update as you change things. The red **Calculate** button at the bottom re-reads every field on screen, closes the keyboard and recalculates right away, with a short buzz. The keyboard's action key, labeled **Go**, does the same. A zero range under 10 yards is treated as a typo and outlined in red. If a field isn't a usable number, the button outlines it in red and scrolls to it.
 
 ## Files
 
